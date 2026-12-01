@@ -3,7 +3,7 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
-const CACHE_NAME = 'mgpu-schedule-v11';
+const CACHE_NAME = 'mgpu-schedule-v12';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -75,6 +75,7 @@ self.addEventListener('fetch', (event) => {
 
   const isHtmlOrSchedule = event.request.mode === 'navigate' || 
                            url.endsWith('/index.html') || 
+                           url.endsWith('/session.json') ||
                            url.endsWith('schedule.json') ||
                            url.endsWith('/');
 

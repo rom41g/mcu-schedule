@@ -1509,13 +1509,13 @@
   <div class="tab-content-view" id="viewSession">
     <div class="session-view-wrap">
       <div class="session-banner-card">
-        <div class="session-status-badge">⏳ Статус расписания</div>
+        <div class="session-status-badge" id="sessionStatusBadge">⏳ Статус расписания</div>
         <div class="session-title" id="sessionPeriodTitle">Сессионный период</div>
         <div class="session-desc">
-          Расписание зачётов и экзаменов публикуется учебной частью ИИЯ МГПУ в отдельном обсуждении группы ВКонтакте.
+          <a href="https://vk.ru/topic-29490619_70009426?offset=0" target="_blank" rel="noopener noreferrer" style="color:inherit;">Официальное расписание в обсуждении ИИЯ МГПУ ВКонтакте</a>
         </div>
-        <div style="font-size:12px; color:var(--mgpu-red); font-weight:700; margin-top:4px;">
-          ℹ️ Как только деканат утвердит даты сессии, они появятся в этой вкладке со временем консультаций и экзаменов.
+        <div id="sessionPendingNote" style="font-size:12px; color:var(--mgpu-red); font-weight:700; margin-top:4px;">
+          ℹ️ Как только департамент образования утвердит даты сессии, они появятся в этой вкладке со временем консультаций и экзаменов.
         </div>
       </div>
 
@@ -2869,18 +2869,54 @@
       if (titleEl) titleEl.textContent = periodTitle;
     }
 
-    function renderSessionTab() {
+    let winterSessionRequest;
+
+    async function renderSessionTab() {
       const container = document.getElementById('sessionExamsList');
+      const badge = document.getElementById('sessionStatusBadge');
+      const pendingNote = document.getElementById('sessionPendingNote');
+      if (!winterSessionRequest) {
+        container.textContent = 'Загружаем расписание сессии…';
+        winterSessionRequest = fetchJsonWithFallback(BASE_DIRS.map(base => joinUrl(base, 'session.json')))
+          .then(({ data }) => data)
+          .catch(() => {
+            winterSessionRequest = null;
+            return null;
+          });
+      }
+      const published = await winterSessionRequest;
+      const moscowDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
+      const isPublished = Boolean(published?.groups && moscowDate <= published.endsOn);
+      badge.textContent = isPublished ? '📅 Расписание опубликовано' : '⏳ Статус расписания';
+      pendingNote.hidden = isPublished;
+
       const targetName = currentRole === 'teacher' ? currentTeacher : currentGroup;
-      const examsData = db.exams ? (db.exams[targetName] || []) : [];
+      let examsData = db.exams?.[targetName] || [];
+      if (isPublished && currentRole !== 'teacher') {
+        examsData = published.groups[targetName] || examsData;
+      } else if (isPublished && targetName) {
+        const teacher = targetName.match(/([А-ЯЁа-яё-]+)\s+([А-ЯЁ])\.\s*(?:([А-ЯЁ])\.)?/);
+        if (teacher) {
+          const matchesTeacher = new RegExp(`(?:^|\\s)${teacher[1]}\\s+(?:${teacher[2]}[а-яё-]+\\s+${teacher[3] || '[А-ЯЁ]'}[а-яё-]+|${teacher[2]}\\.\\s*${teacher[3] || '[А-ЯЁ]'}\\.)`, 'i');
+          const teacherEvents = Object.entries(published.groups).flatMap(([group, entries]) =>
+            entries.filter(item => matchesTeacher.test(item.teacher || '')).map(item => ({ ...item, group }))
+          );
+          if (teacherEvents.length) {
+            examsData = teacherEvents.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+          }
+        }
+      }
 
       if (!examsData || examsData.length === 0) {
+        const status = isPublished
+          ? (currentRole === 'teacher' ? 'Для этого преподавателя нет записей' : 'Для этой группы нет записей')
+          : (published ? 'Расписание сессии пока не опубликовано' : 'Не удалось загрузить расписание сессии');
         container.innerHTML = `
           <div style="text-align:center; padding:35px 20px; background:var(--card-bg); border-radius:14px; border:1px solid var(--border);">
             <div style="font-size:28px; margin-bottom:8px;">📅</div>
-            <div style="font-weight:700; font-size:14px; margin-bottom:4px;">Расписание сессии пока не опубликовано</div>
+            <div style="font-weight:700; font-size:14px; margin-bottom:4px;">${status}</div>
             <div style="font-size:12px; color:var(--text-sub); line-height:1.4;">
-              Учебная часть загрузит даты в обсуждения группы ВКонтакте перед началом зачётной недели.
+              Проверьте расписание по ссылке на обсуждение выше.
             </div>
           </div>
         `;
@@ -2890,13 +2926,15 @@
       container.innerHTML = examsData.map(item => `
         <div class="lesson-card" style="border-left-color: ${item.type === 'Экзамен' ? 'var(--mgpu-red)' : '#FF9F0A'};">
           <div class="lesson-header">
-            <span class="lesson-time">🗓️ ${escapeHtml(item.date || 'Дата уточняется')} • ${escapeHtml(item.time || '')}</span>
+            <span class="lesson-time">🗓️ ${escapeHtml(/^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date.split('-').reverse().join('.') : (item.date || 'Дата уточняется'))} • ${escapeHtml(item.time || '')}</span>
             <span class="badge" style="background:${item.type === 'Экзамен' ? 'var(--mgpu-red-light)' : 'var(--accent-orange)'}; color:${item.type === 'Экзамен' ? 'var(--mgpu-red)' : 'var(--accent-orange-text)'};">
               ${escapeHtml(item.type || 'Зачёт')}
             </span>
           </div>
           <div class="lesson-name">${escapeHtml(item.subject || 'Предмет')}</div>
           <div class="lesson-info">
+            ${item.group ? `<div>Группа: ${escapeHtml(item.group)}</div>` : ''}
+            ${item.sourceGroup ? `<div>Группа в публикации ВК: ${escapeHtml(item.sourceGroup)}</div>` : ''}
             ${item.teacher ? `<div>👨‍🏫 Преподаватель: ${escapeHtml(item.teacher)}</div>` : ''}
             ${item.room ? `<div class="lesson-room">📍 Аудитория: ${escapeHtml(item.room)}</div>` : ''}
             ${item.consultation ? `<div style="font-size:11px; color:var(--text-sub); margin-top:4px;">💬 Консультация: ${escapeHtml(item.consultation)}</div>` : ''}
