@@ -133,6 +133,14 @@
       z-index: 100;
     }
 
+    .android-webview {
+      /* Older WebViews can report zero even when Android draws its status bar over the page. */
+      --android-top-inset: max(32px, env(safe-area-inset-top, 0px));
+    }
+    .android-webview .header {
+      padding-top: calc(10px + var(--android-top-inset));
+    }
+
     body.is-vk .header { padding-right: 95px; }
 
     .header-left { 
@@ -1048,6 +1056,11 @@
       max-height: 85vh;
       overflow-y: auto;
     }
+    .android-webview #profileModal .modal-sheet {
+      max-height: min(85vh, calc(100vh - var(--android-top-inset) - 8px));
+      max-height: min(85dvh, calc(100dvh - var(--android-top-inset) - 8px));
+    }
+
     .drag-handle-bar { width: 40px; height: 5px; background: var(--border); border-radius: 3px; margin: 4px auto 14px; }
     .modal-header-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
     .modal-title { font-size: 18px; font-weight: 800; color: var(--mgpu-dark); }
