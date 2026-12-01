@@ -3,13 +3,14 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
-const CACHE_NAME = 'mgpu-schedule-v12';
+const CACHE_NAME = 'mgpu-schedule-v13';
 
 const ASSETS_TO_CACHE = [
   './',
   'index.html',
   'manifest.json',
   'logo.png',
+  'apple-touch-icon.png',
   'data/index.json'
 ];
 
