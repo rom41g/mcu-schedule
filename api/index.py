@@ -2,6 +2,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 import urllib.request
+from urllib.parse import urljoin
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEB_APP_URL = os.getenv("WEB_APP_URL", "https://www.mcu-schedule.ru/")
@@ -37,6 +38,9 @@ class handler(BaseHTTPRequestHandler):
                 "inline_keyboard": [[{
                     "text": "📅 Открыть расписание",
                     "web_app": {"url": WEB_APP_URL},
+                }], [{
+                    "text": "Виджет расписания",
+                    "url": urljoin(WEB_APP_URL, "widgets/"),
                 }]]
             },
         }

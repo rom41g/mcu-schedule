@@ -1,5 +1,6 @@
 import os
 import sys
+from urllib.parse import urljoin
 import telebot
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
@@ -27,6 +28,9 @@ def send_welcome(message):
         text="📅 Открыть расписание", web_app=WebAppInfo(url=WEB_APP_URL)
     )
     markup.add(btn)
+    markup.add(InlineKeyboardButton(
+        text="Виджет расписания", url=urljoin(WEB_APP_URL, "widgets/")
+    ))
 
     bot.send_message(
         message.chat.id,

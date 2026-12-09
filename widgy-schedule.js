@@ -4,18 +4,6 @@ const target = { type: "group", name: "ПОЕ-252" };
 (async () => {
   const site = "https://www.mcu-schedule.ru/";
   const timeZone = "Europe/Moscow";
-  const now = new Date();
-  const today = new Intl.DateTimeFormat("sv-SE", { timeZone }).format(now);
-  const weekday = new Intl.DateTimeFormat("ru-RU", { timeZone, weekday: "long" })
-    .format(now).toUpperCase();
-  const monday = new Date(today + "T12:00:00Z");
-  const dayIndex = (monday.getUTCDay() + 6) % 7;
-  monday.setUTCDate(monday.getUTCDate() - dayIndex);
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const day = new Date(monday);
-    day.setUTCDate(day.getUTCDate() + index);
-    return day.toISOString().slice(5, 10).split("-").reverse().join(".");
-  });
   const isTeacher = target.type === "teacher";
 
   async function getJson(path) {
@@ -32,7 +20,7 @@ const target = { type: "group", name: "ПОЕ-252" };
     return name.trim().replace(/\s+_.*_$/, "").toUpperCase();
   }
 
-  function getSessionLessons(session, name) {
+  function getSessionLessons(session, name, today) {
     if (!session?.groups) return [];
     if (!isTeacher) return session.groups[groupCode(name)] || [];
     const initials = name.match(/([А-ЯЁа-яё-]+)\s+([А-ЯЁ])\.\s*(?:([А-ЯЁ])\.)?/);
@@ -48,11 +36,8 @@ const target = { type: "group", name: "ПОЕ-252" };
     );
   }
 
-  let flags = "~d" + dayIndex + "~";
   function display(rows, status) {
-    // Widgy interpolates this variable into text-layer scripts.
-    const escaped = encodeURIComponent(JSON.stringify({ days, rows, flags, status }));
-    sendToWidgy(escaped);
+    sendToWidgy([...rows, status].filter(Boolean).join("\n"));
   }
 
   const formatTime = time => (time || "").replaceAll(".", ":").replace(/\s*[-–—]\s*/g, "–");
@@ -62,6 +47,14 @@ const target = { type: "group", name: "ПОЕ-252" };
   };
 
   try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(now);
+    const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const today = date.year + "-" + date.month + "-" + date.day;
+    const weekday = new Intl.DateTimeFormat("ru-RU", { timeZone, weekday: "long" })
+      .format(now).toUpperCase();
     const sessionRequest = getJson("session.json").catch(() => null);
     const index = await getJson("data/index.json");
     const directory = isTeacher ? "teachers" : "groups";
@@ -80,14 +73,13 @@ const target = { type: "group", name: "ПОЕ-252" };
     ]);
     const lessons = [
       ...regularLists.flat().filter(item => String(item.week) === week?.[0] && item.day === weekday),
-      ...getSessionLessons(session, keys[0]).filter(item => item.date === today)
+      ...getSessionLessons(session, keys[0], today).filter(item => item.date === today)
     ].sort((a, b) => startTime(a.time) - startTime(b.time));
 
     const seen = new Set();
     const rows = [];
     for (const item of lessons) {
       const row = {
-        time: item.pair ? item.pair + " пара • " + item.time : formatTime(item.time),
         subject: item.subject || "Занятие",
         type: item.type || "",
         subgroup: item.subgroup || "",
@@ -96,16 +88,16 @@ const target = { type: "group", name: "ПОЕ-252" };
         details: isTeacher && item.group ? "👥 Группа: " + item.group : item.teacher || "",
         room: item.room || ""
       };
-      const key = JSON.stringify(row);
+      const time = formatTime(item.time);
+      const key = JSON.stringify([time, row]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const n = rows.length;
-      flags += "~r" + n + "~";
-      if (row.parallel) flags += "~p" + n + "~";
-      if (row.type) flags += "~t" + n + "~";
-      if (row.subgroup) flags += "~g" + n + "~";
-      if (row.substitute) flags += "~s" + n + "~";
-      rows.push(row);
+      const shorten = (value, limit) => value.length > limit ? value.slice(0, limit - 1).trimEnd() + "…" : value;
+      const details = [row.room, isTeacher && item.group]
+        .filter(Boolean).map(part => shorten(part, 13)).join(" · ");
+      const prefix = /^(Экзамен|Зачёт|Консультация)$/.test(row.type) ? row.type + " · " : "";
+      const subject = shorten(prefix + row.subject, details ? (isTeacher ? 25 : 32) : 45);
+      rows.push([time, subject, details].filter(Boolean).join("  ·  "));
     }
 
     const notices = [];

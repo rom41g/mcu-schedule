@@ -1568,6 +1568,14 @@
           <span class="settings-row-arrow">Подключить ➔</span>
         </div>
 
+        <a class="settings-row" href="widgets/" onclick="openScheduleWidget(event)" style="text-decoration:none; color:inherit;">
+          <div class="settings-row-left">
+            <span class="settings-row-icon" aria-hidden="true">▦</span>
+            <span>Виджет расписания</span>
+          </div>
+          <span class="settings-row-arrow">Настроить ➔</span>
+        </a>
+
         <div class="settings-row" onclick="toggleThemeManual()">
           <div class="settings-row-left">
             <span class="settings-row-icon">🌙</span>
@@ -2179,6 +2187,20 @@
           tg.setHeaderColor(theme === 'dark' ? '#1C1C1E' : '#FFFFFF');
           tg.setBackgroundColor(theme === 'dark' ? '#121214' : '#F5F6F8');
         } catch (e) {}
+      }
+    }
+
+    function openScheduleWidget(event) {
+      const url = new URL('widgets/', window.location.href);
+      const teacher = currentRole === 'teacher';
+      const profile = teacher ? currentTeacher : currentGroup;
+      url.searchParams.set('role', teacher ? 'teacher' : 'group');
+      if (profile) url.searchParams.set('profile', profile);
+      url.searchParams.set('theme', currentTheme);
+      event.currentTarget.href = url.href;
+      if (isInsideTelegram && typeof tg?.openLink === 'function') {
+        event.preventDefault();
+        tg.openLink(url.href);
       }
     }
 

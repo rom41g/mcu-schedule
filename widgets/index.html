@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e30613">
+  <title>Виджет расписания МГПУ</title>
+  <link rel="icon" href="../logo.png">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --app-bg: #f5f6f8;
+      --card: #fff;
+      --text: #1d1d1b;
+      --muted: #656568;
+      --line: #e8e8ed;
+      --red: #e30613;
+      font: 16px system-ui, sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --app-bg: #121214; --card: #1c1c1e; --text: #f5f5f7; --muted: #aaaab0; --line: #404043; --red: #ff3b30;
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--app-bg); color: var(--text); }
+    header { background: var(--card); border-bottom: 2px solid var(--red); }
+    header div { max-width: 39rem; margin: auto; padding: 10px 16px; display: flex; gap: 10px; align-items: center; }
+    header img { width: 38px; height: 38px; object-fit: contain; }
+    main { max-width: 39rem; margin: 20px auto; padding: 0 16px; }
+    h1 { margin: 0 0 14px; font-size: 1.4rem; }
+    h2 { margin: 0 0 8px; font-size: 1.1rem; }
+    section { background: var(--card); border-radius: 12px; border-left: 4px solid var(--red); padding: 16px; margin-bottom: 12px; }
+    label { display: block; font-size: .9rem; font-weight: 650; margin: 0 0 5px; }
+    input, select, button { font: inherit; max-width: 100%; }
+    input, select { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 44px; margin-bottom: 12px; }
+    button { background: #d40613; color: white; font-weight: 700; border: 0; border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: default; }
+    #status { color: var(--muted); font-size: .88rem; margin: 10px 0 0; }
+    #status:empty { display: none; }
+    ol { padding-left: 1.3rem; line-height: 1.55; margin: 0 0 10px; }
+    a { color: var(--text); text-decoration-color: var(--red); text-underline-offset: .15em; }
+  </style>
+  <script type="module" src="picker.js"></script>
+</head>
+<body>
+  <header><div><img src="../logo.png" alt=""><strong>МГПУ • ИИЯ</strong></div></header>
+  <main>
+    <h1>Виджет расписания</h1>
+    <section aria-label="Выбор расписания">
+      <label for="role">Профиль</label>
+      <select id="role">
+        <option value="group">Группа</option>
+        <option value="teacher">Преподаватель</option>
+      </select>
+      <label for="search">Поиск по названию группы или фамилии</label>
+      <input id="search" type="search" autocomplete="off">
+      <label for="profile">Расписание</label>
+      <select id="profile" disabled></select>
+      <label for="theme">Тема виджета</label>
+      <select id="theme">
+        <option value="light">Светлая</option>
+        <option value="dark">Тёмная</option>
+      </select>
+      <button id="download" type="button" disabled>Скачать виджет Widgy</button>
+      <p id="status" role="status">Загружаем список расписаний…</p>
+    </section>
+    <section aria-labelledby="install">
+      <h2 id="install">Установка</h2>
+      <ol>
+        <li>Установите Widgy из <a href="https://apps.apple.com/app/id1524540481">App Store</a> или <a href="https://play.google.com/store/apps/details?id=com.widgy.android">Google Play</a>.</li>
+        <li>Импортируйте скачанный файл в Widgy через «Создать → Импорт».</li>
+        <li>На iPhone назначьте шаблон в «Управление → Домой» слоту «Средний» и добавьте этот слот на экран «Домой». На Android добавьте средний виджет из меню виджетов и выберите свой профиль.</li>
+      </ol>
+      <a href="../">Открыть полное расписание</a>
+    </section>
+  </main>
+</body>
+</html>

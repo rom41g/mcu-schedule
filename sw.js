@@ -65,6 +65,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = event.request.url;
+  if (url.startsWith(new URL('widgets/', self.registration.scope).href)) return;
 
   if (url.includes('/api/') || 
       url.includes('telegram.org') || 
