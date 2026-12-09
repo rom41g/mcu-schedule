@@ -1568,7 +1568,7 @@
           <span class="settings-row-arrow">Подключить ➔</span>
         </div>
 
-        <a class="settings-row" href="widgets/" onclick="openScheduleWidget(event)" style="text-decoration:none; color:inherit;">
+        <a class="settings-row" id="scheduleWidgetLink" href="widgets/">
           <div class="settings-row-left">
             <span class="settings-row-icon" aria-hidden="true">▦</span>
             <span>Виджет расписания</span>
@@ -2175,6 +2175,7 @@
     function applyTheme(theme, saveManual = false) {
       currentTheme = theme;
       document.documentElement.setAttribute('data-theme', theme);
+      updateScheduleWidgetLink({ theme });
       const thumb = document.getElementById("themeSwitchThumb");
       if (thumb) thumb.textContent = theme === 'dark' ? '🌙' : '☀️';
 
@@ -2190,18 +2191,17 @@
       }
     }
 
-    function openScheduleWidget(event) {
-      const url = new URL('widgets/', window.location.href);
-      const teacher = currentRole === 'teacher';
-      const profile = teacher ? currentTeacher : currentGroup;
-      url.searchParams.set('role', teacher ? 'teacher' : 'group');
-      if (profile) url.searchParams.set('profile', profile);
-      url.searchParams.set('theme', currentTheme);
-      event.currentTarget.href = url.href;
-      if (isInsideTelegram && typeof tg?.openLink === 'function') {
-        event.preventDefault();
-        tg.openLink(url.href);
+    function updateScheduleWidgetLink({ teacher, profile, theme }) {
+      const link = document.getElementById('scheduleWidgetLink');
+      if (!link) return;
+      const url = new URL(link.href);
+      if (theme) url.searchParams.set('theme', theme);
+      if (typeof teacher === 'boolean') {
+        url.searchParams.set('role', teacher ? 'teacher' : 'group');
+        if (profile) url.searchParams.set('profile', profile);
+        else url.searchParams.delete('profile');
       }
+      link.href = url.href;
     }
 
     function toggleThemeManual() {
@@ -3092,6 +3092,8 @@
     function updateProfileTabInfo() {
       const roleBadge = document.getElementById('profileRoleBadge');
       const targetName = document.getElementById('profileTargetName');
+      const teacher = currentRole === 'teacher';
+      updateScheduleWidgetLink({ teacher, profile: teacher ? currentTeacher : currentGroup });
       if (currentRole === 'teacher') {
         if (roleBadge) roleBadge.textContent = '👨‍🏫 Преподаватель кафедры';
         if (targetName) targetName.textContent = currentTeacher || 'Не выбран';
