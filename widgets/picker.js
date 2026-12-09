@@ -16,10 +16,15 @@ export function personalizeWidget(template, name, kind, theme) {
   const widget = structuredClone(template);
   widget["3"] = "МГПУ · " + name;
   const layers = widget["1"];
-  const schedule = layers.find(layer => layer.s === "Расписание")["66"][0];
-  schedule["10"] = schedule["10"].replace(
-      /^const target = .*;$/m, () => "const target = " + JSON.stringify({ type: kind, name }) + ";"
-    );
+  const sources = [...layers, ...(widget["36"] ?? []).map(variable => variable["3"])];
+  const target = "  const target = " + JSON.stringify({ type: kind, name }) + ";";
+  for (const layer of sources) {
+    for (const segment of layer["66"] ?? []) {
+      if (typeof segment["10"] === "string") {
+        segment["10"] = segment["10"].replace(/^ *const target = .*;$/m, () => target);
+      }
+    }
+  }
   const profile = layers.find(layer => layer.s === "Профиль");
   profile["66"][0]["10"] = "sendToWidgy(" + JSON.stringify(name) + ");";
   const width = Math.min(975, Math.max(240, name.length * 28 + 80));
@@ -67,7 +72,7 @@ export async function encodeWidgy(widget) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: "no-cache" });
   if (!response.ok) throw new Error("HTTP " + response.status);
   return response.json();
 }

@@ -1,7 +1,8 @@
 // Widgy → JavaScript → Async + без main().
-const target = { type: "group", name: "ПОЕ-252" };
-
 (async () => {
+  const target = { type: "group", name: "ПОЕ-252" };
+  const output = 0;
+  const maxRows = 4;
   const site = "https://www.mcu-schedule.ru/";
   const timeZone = "Europe/Moscow";
   const isTeacher = target.type === "teacher";
@@ -36,17 +37,13 @@ const target = { type: "group", name: "ПОЕ-252" };
     );
   }
 
-  function display(rows, status) {
-    sendToWidgy([...rows, status].filter(Boolean).join("\n"));
-  }
-
   const formatTime = time => (time || "").replaceAll(".", ":").replace(/\s*[-–—]\s*/g, "–");
   const startTime = time => {
     const [hour, minute] = formatTime(time).split(/[–:]/);
     return Number(hour) * 60 + Number(minute || 0);
   };
 
-  try {
+  async function loadSchedule() {
     const now = new Date();
     const parts = new Intl.DateTimeFormat("en-GB", {
       timeZone, year: "numeric", month: "2-digit", day: "2-digit"
@@ -62,8 +59,7 @@ const target = { type: "group", name: "ПОЕ-252" };
     const normalize = isTeacher ? name => teacherName(name).toUpperCase() : groupCode;
     const keys = Object.keys(files).filter(name => normalize(name) === normalize(target.name));
     if (!keys.length) {
-      display([], "Группа или преподаватель не найдены");
-      return;
+      return { rows: [], status: "Группа или преподаватель не найдены" };
     }
 
     const week = Object.entries(index.weeks).find(([, dates]) => dates.start <= today && today <= dates.end);
@@ -102,10 +98,31 @@ const target = { type: "group", name: "ПОЕ-252" };
 
     const notices = [];
     if (!rows.length) notices.push(session ? "Сегодня занятий нет" : "Расписание сессии недоступно");
-    if (rows.length > 4) notices.push("Ещё " + (rows.length - 4) + " · в расписании");
+    if (rows.length > maxRows) notices.push("Ещё " + (rows.length - maxRows) + " · в расписании");
     if (!session && rows.length) notices.push("Сессия недоступна");
-    display(rows.slice(0, 4), notices.join(" · "));
+    return { rows: rows.slice(0, maxRows), status: notices.join(" · ") };
+  }
+
+  try {
+    // Widgy can evaluate layers together. Share the in-flight request when they
+    // use the same JS context, and allow a fresh request on the next refresh.
+    const cache = globalThis.mgpuScheduleCache ??= new Map();
+    const key = JSON.stringify(target);
+    const now = Date.now();
+    let entry = cache.get(key);
+    if (!entry || now - entry.started >= 5000) {
+      entry = { started: now, result: loadSchedule() };
+      cache.set(key, entry);
+    }
+    const { rows, status } = await entry.result;
+    if (output === "visibility") {
+      sendToWidgy(rows.map((_, index) => "~r" + index + "~").join(""));
+    } else if (output === "footer") {
+      sendToWidgy(rows.length ? status : "");
+    } else {
+      sendToWidgy(rows[output] || (output === 0 ? status : ""));
+    }
   } catch {
-    display([], "Расписание недоступно");
+    sendToWidgy(output === 0 ? "Расписание недоступно" : "");
   }
 })();
