@@ -72,22 +72,86 @@ async function getJson(url) {
   return response.json();
 }
 
+function insideTelegram(params) {
+  const agent = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(agent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return params.get("client") === "telegram" || /Telegram/i.test(agent) ||
+    /tgWebApp(?:Data|Platform)=/.test(location.hash) ||
+    (ios && !agent.includes("Safari/"));
+}
+
 async function startPicker() {
   const role = document.getElementById("role");
   const search = document.getElementById("search");
   const profile = document.getElementById("profile");
-  const button = document.getElementById("download");
+  const download = document.getElementById("download");
+  const share = document.getElementById("share");
+  const copy = document.getElementById("copy");
+  const manual = document.getElementById("manual-import");
+  const json = document.getElementById("widget-json");
+  const status = document.getElementById("status");
   const theme = document.getElementById("theme");
   const params = new URLSearchParams(location.search);
+  const embedded = insideTelegram(params);
   const requestedTheme = params.get("theme");
   role.value = params.get("role") === "teacher" ? "teacher" : "group";
   theme.value = ["light", "dark"].includes(requestedTheme) ? requestedTheme :
     (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  const applyTheme = () => { document.documentElement.dataset.theme = theme.value; };
-  theme.addEventListener("change", applyTheme);
-  applyTheme();
-  const status = document.getElementById("status");
-  const index = await getJson("../data/index.json");
+
+  let selection;
+  let downloadUrl;
+  const [index, group, teacher] = await Promise.all([
+    getJson("../data/index.json"),
+    getJson(roles.group.template),
+    getJson(roles.teacher.template),
+  ]);
+  const templates = { group, teacher };
+  const pasteInstructions = "В Widgy откройте «Создать → Импорт → Импортировать URL или JSON», вставьте данные и нажмите «Перейти».";
+
+  async function prepareWidget() {
+    selection = null;
+    manual.hidden = true;
+    json.value = "";
+    copy.disabled = true;
+    copy.classList.toggle("secondary", !embedded);
+    share.hidden = true;
+    download.hidden = embedded || !profile.value;
+    download.removeAttribute("href");
+    download.setAttribute("aria-disabled", "true");
+    if (downloadUrl) {
+      URL.revokeObjectURL(downloadUrl);
+      downloadUrl = undefined;
+    }
+    const name = profile.value;
+    if (!name) return;
+
+    const widget = personalizeWidget(templates[role.value], name, role.value, theme.value);
+    const prepared = { text: JSON.stringify(widget) };
+    selection = prepared;
+    copy.disabled = false;
+    status.textContent = embedded ? "Скопируйте данные и импортируйте их в Widgy." : "";
+    if (embedded && typeof navigator.canShare !== "function") return;
+
+    try {
+      const bytes = await encodeWidgy(widget);
+      if (selection !== prepared) return;
+      const filename = "MGPU-" + name.replace(/[<>:"/\\|?*]/g, "-") + "-" + theme.value + ".widgy";
+      const file = new File([bytes], filename, { type: "application/octet-stream" });
+      if (embedded) {
+        if (typeof navigator.share === "function" && navigator.canShare({ files: [file] })) {
+          prepared.file = file;
+          share.hidden = false;
+        }
+      } else {
+        downloadUrl = URL.createObjectURL(file);
+        download.href = downloadUrl;
+        download.download = filename;
+        download.removeAttribute("aria-disabled");
+      }
+    } catch {
+      if (selection === prepared) status.textContent = "Файл недоступен. Скопируйте данные для импорта в Widgy.";
+    }
+  }
 
   function updateProfiles(previous = profile.value) {
     const directory = roles[role.value].directory;
@@ -101,39 +165,54 @@ async function startPicker() {
     if (names.includes(previous)) profile.value = previous;
     if (names.length === 1) profile.value = names[0];
     profile.disabled = names.length === 0;
-    button.disabled = !profile.value;
     status.textContent = names.length ? "" : "Совпадений нет.";
+    prepareWidget();
   }
+
+  function applyTheme() {
+    document.documentElement.dataset.theme = theme.value;
+  }
+  theme.addEventListener("change", () => {
+    applyTheme();
+    prepareWidget();
+  });
+  applyTheme();
 
   role.addEventListener("change", () => {
     search.value = "";
     updateProfiles();
   });
   search.addEventListener("input", () => updateProfiles());
-  profile.addEventListener("change", () => { button.disabled = !profile.value; });
-  button.addEventListener("click", async () => {
-    const { value: name } = profile;
-    const kind = role.value;
-    const selectedTheme = theme.value;
-    if (!name) return;
-    button.disabled = true;
+  profile.addEventListener("change", prepareWidget);
+  download.addEventListener("click", () => {
+    if (download.hasAttribute("href")) status.textContent = "Импортируйте скачанный файл в Widgy.";
+  });
+  share.addEventListener("click", async () => {
+    const current = selection;
+    if (!current?.file) return;
     try {
-      const template = await getJson(roles[kind].template);
-      const widget = personalizeWidget(template, name, kind, selectedTheme);
-      const file = await encodeWidgy(widget);
-      const url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "MGPU-" + name.replace(/[<>:"/\\|?*]/g, "-") + "-" + selectedTheme + ".widgy";
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      status.textContent = "Импортируйте скачанный файл в Widgy.";
+      await navigator.share({ files: [current.file] });
+    } catch (error) {
+      if (selection === current && error.name !== "AbortError") {
+        status.textContent = "Скопируйте данные для импорта в Widgy.";
+      }
+    }
+  });
+  copy.addEventListener("click", async () => {
+    const current = selection;
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current.text);
+      if (selection !== current) return;
+      manual.hidden = true;
+      status.textContent = "Данные скопированы. " + pasteInstructions;
     } catch {
-      status.textContent = "Скачать виджет не удалось. Попробуйте ещё раз.";
-    } finally {
-      button.disabled = !profile.value;
+      if (selection !== current) return;
+      json.value = current.text;
+      manual.hidden = false;
+      json.focus();
+      json.select();
+      status.textContent = "Скопируйте выделенный текст. " + pasteInstructions;
     }
   });
   updateProfiles(displayName(params.get("profile") || "", role.value));

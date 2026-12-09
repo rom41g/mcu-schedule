@@ -32,16 +32,23 @@
     h2 { margin: 0 0 8px; font-size: 1.1rem; }
     section { background: var(--card); border-radius: 12px; border-left: 4px solid var(--red); padding: 16px; margin-bottom: 12px; }
     label { display: block; font-size: .9rem; font-weight: 650; margin: 0 0 5px; }
-    input, select, button { font: inherit; max-width: 100%; }
+    input, select, button, textarea { font: inherit; max-width: 100%; }
     input, select { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 44px; margin-bottom: 12px; }
-    button { background: #d40613; color: white; font-weight: 700; border: 0; border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    [hidden] { display: none !important; }
+    button, .download { background: #d40613; color: white; font-weight: 700; border: 0; border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+    .download { display: inline-flex; align-items: center; text-decoration: none; }
+    .download[aria-disabled="true"] { opacity: .6; cursor: default; }
+    button.secondary { background: var(--app-bg); color: var(--text); border: 1px solid var(--line); }
+    #manual-import { margin-top: 12px; }
+    #widget-json { width: 100%; min-height: 7rem; }
     button:disabled { opacity: .6; cursor: default; }
     #status { color: var(--muted); font-size: .88rem; margin: 10px 0 0; }
     #status:empty { display: none; }
     ol { padding-left: 1.3rem; line-height: 1.55; margin: 0 0 10px; }
     a { color: var(--text); text-decoration-color: var(--red); text-underline-offset: .15em; }
   </style>
-  <script type="module" src="picker.js"></script>
+  <script type="module" src="picker.js?v=2"></script>
 </head>
 <body>
   <header><div><img src="../logo.png" alt=""><strong>МГПУ • ИИЯ</strong></div></header>
@@ -62,14 +69,22 @@
         <option value="light">Светлая</option>
         <option value="dark">Тёмная</option>
       </select>
-      <button id="download" type="button" disabled>Скачать виджет Widgy</button>
+      <div class="actions">
+        <a id="download" class="download" aria-disabled="true" hidden>Скачать виджет Widgy</a>
+        <button id="share" type="button" hidden>Сохранить файл…</button>
+        <button id="copy" type="button" disabled>Скопировать для Widgy</button>
+      </div>
+      <div id="manual-import" hidden>
+        <label for="widget-json">Данные для импорта в Widgy</label>
+        <textarea id="widget-json" rows="4" readonly spellcheck="false"></textarea>
+      </div>
       <p id="status" role="status">Загружаем список расписаний…</p>
     </section>
     <section aria-labelledby="install">
       <h2 id="install">Установка</h2>
       <ol>
         <li>Установите Widgy из <a href="https://apps.apple.com/app/id1524540481">App Store</a> или <a href="https://play.google.com/store/apps/details?id=com.widgy.android">Google Play</a>.</li>
-        <li>Импортируйте скачанный файл в Widgy через «Создать → Импорт».</li>
+        <li>Если скачали файл, выберите «Создать → Импорт → Импортировать файл .widgy». Если скопировали данные, выберите «Создать → Импорт → Импортировать URL или JSON», вставьте данные и нажмите «Перейти».</li>
         <li>На iPhone назначьте шаблон в «Управление → Домой» слоту «Средний» и добавьте этот слот на экран «Домой». На Android добавьте средний виджет из меню виджетов и выберите свой профиль.</li>
       </ol>
       <a href="../">Открыть полное расписание</a>

@@ -2089,7 +2089,10 @@
     let isInsideTelegram = false;
     function refreshTelegramState() {
       const app = getTgApp();
-      if (app && app.initData) isInsideTelegram = true;
+      if (app && app.initData) {
+        isInsideTelegram = true;
+        updateScheduleWidgetLink({ telegram: true });
+      }
       return isInsideTelegram;
     }
     refreshTelegramState();
@@ -2191,11 +2194,12 @@
       }
     }
 
-    function updateScheduleWidgetLink({ teacher, profile, theme }) {
+    function updateScheduleWidgetLink({ teacher, profile, theme, telegram }) {
       const link = document.getElementById('scheduleWidgetLink');
       if (!link) return;
       const url = new URL(link.href);
       if (theme) url.searchParams.set('theme', theme);
+      if (telegram) url.searchParams.set('client', 'telegram');
       if (typeof teacher === 'boolean') {
         url.searchParams.set('role', teacher ? 'teacher' : 'group');
         if (profile) url.searchParams.set('profile', profile);
