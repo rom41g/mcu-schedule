@@ -36,6 +36,7 @@ jobs:
           VK_SERVICE_TOKEN: ${{ secrets.VK_SERVICE_TOKEN }}
         run: |
           python auto_checker.py
+          node build-joint-index.mjs
 
       - name: Сохранение обновлений
         run: |

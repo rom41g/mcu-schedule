@@ -4,6 +4,10 @@
 */
 
 import { dailySchedules, handleGroup, tgCall } from "./group-chat.js";
+import { editorRequest, snapshot } from "./lesson-editor.js";
+import { applyDatabaseChanges } from "./schedule-tools.mjs";
+import { scheduleDashboard, scheduleScript } from "./schedule-dashboard.js";
+export { LessonChanges } from "./lesson-editor.js";
 
 /*
   Базовый адрес мини-аппа. Держим его в одном месте, потому что он попадает
@@ -595,7 +599,7 @@ async function sendStatsMessage(chatId, env, url, token, adminKey) {
     `🗓 *За месяц (${m.id}):* ${m.total_sessions} откр.\n` +
     `🚀 *За всё время:* ${all.total_sessions} откр.\n\n` +
     `🔥 *Топ-5 групп (общий):*\n${topGrps}\n\n` +
-    `🔗 [Открыть дашборд и управление ДЗ](https://${url.hostname}/admin?key=${adminKey})`;
+    `🔗 [Дашборд, расписание и ДЗ](https://${url.hostname}/admin?key=${adminKey})`;
 
   await sendTgSimpleText(chatId, report, token, "Markdown");
 }
@@ -747,7 +751,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Аналитика и Управление ДЗ • МГПУ ИИЯ</title>
+  <title>Аналитика, расписание и ДЗ • МГПУ ИИЯ</title>
   <style>
     :root {
       --bg: #F4F5F8;
@@ -1269,6 +1273,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       </div>
     </div>
 
+    ${scheduleDashboard}
     <div class="card">
       <div class="section-head" style="margin-bottom:10px;">
         <div>
@@ -1480,6 +1485,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
 
   <script>
     const ADMIN_KEY = ${JSON.stringify(adminKey)};
+    ${scheduleScript}
     const PERIODS_DATA = ${JSON.stringify(s.periods)};
     const SNAPSHOTS_DATA = ${JSON.stringify(s.snapshots)};
     const TODAY_DAU = ${s.today_dau || 0};
@@ -2372,6 +2378,16 @@ export default {
        пользователя: домен *.workers.dev обычно резолвится и работает,
        поэтому мини-апп может взять базу отсюда.
     ============================================================ */
+    if (url.pathname === "/admin/lessons" || url.pathname === "/api/lesson-changes") {
+      try {
+        if (url.pathname === "/admin/lessons") return await editorRequest(request, env);
+        if (request.method !== "GET") return new Response(null, { status: 405 });
+        return Response.json(await snapshot(env), { headers: { ...corsHeaders, "Cache-Control": "no-store" } });
+      } catch {
+        return Response.json({ error: "Не удалось загрузить расписание. Повторите попытку." }, { status: 503, headers: corsHeaders });
+      }
+    }
+
     if (url.pathname === "/api/schedule") {
       try {
         let scheduleRes = null;
@@ -2394,6 +2410,11 @@ export default {
           );
         }
 
+        const { changes } = await snapshot(env);
+        if (changes.length) {
+          const db = applyDatabaseChanges(await scheduleRes.json(), changes);
+          return Response.json(db, { headers: { ...corsHeaders, "Cache-Control": "no-store" } });
+        }
         const body = await scheduleRes.arrayBuffer();
         const headers = new Headers(corsHeaders);
         headers.set("Content-Type", "application/json; charset=utf-8");
@@ -2432,7 +2453,7 @@ export default {
         if (!scheduleRes) {
           return new Response("Ошибка получения расписания", { status: 502, headers: corsHeaders });
         }
-        const db = await scheduleRes.json();
+        const db = applyDatabaseChanges(await scheduleRes.json(), (await snapshot(env)).changes);
 
         let targetType = "";
         let matchedKey = null;

@@ -2681,6 +2681,7 @@
       if (item.teacher) parts.push({ text: item.teacher, weight: 1 });
       if (item.room) parts.push({ text: item.room, weight: 0.85 });
       if (item.group) parts.push({ text: item.group, weight: 0.9 });
+      for (const group of item.joint_groups || []) parts.push({ text: group, weight: 0.9 });
       if (item.type) parts.push({ text: item.type, weight: 0.7 });
 
       let best = 0;
@@ -3196,8 +3197,15 @@
         scheduleIndexBase + (kind === 'teacher' ? 'teachers/' : 'groups/') + fileName,
         ...BASE_DIRS.slice(1).map(b => joinUrl(b, `data/${kind === 'teacher' ? 'teachers' : 'groups'}/${fileName}`))
       ];
-      const { data } = await fetchJsonWithFallback(paths);
-      return data;
+      const changes = scheduleTools.activeChanges(index.weeks, lessonChanges);
+      if (kind === 'teacher') {
+        const { data } = await fetchJsonWithFallback(paths);
+        return prepareTeacherLessons(scheduleTools.teacherLessons(name, data, changes), name);
+      }
+      jointRequest ??= fetchJsonWithFallback(BASE_DIRS.map(base => joinUrl(base, 'data/joint.json')))
+        .then(result => result.data).catch(() => null);
+      const [{ data }, joint] = await Promise.all([fetchJsonWithFallback(paths), jointRequest]);
+      return scheduleTools.groupLessons(name, data, changes, joint);
     }
 
     async function fetchFullSchedule() {
@@ -3242,7 +3250,8 @@
             continue;
           }
           const data = await res.json();
-          await cacheSchedule(data);
+          // Keep the offline base independent of reversible admin changes.
+          if (url !== WORKER_URL + '/api/schedule') await cacheSchedule(data);
           return data;
         } catch (e) {
           lastError = e;
@@ -3263,159 +3272,44 @@
       } catch (e) {}
     }
 
-    /* ========== АЛГОРИТМ ОБЪЕДИНЕНИЯ СОВМЕСТНЫХ ПАР ========== */
-    /*
-      ВАЖНО: база грузится из JSON, поэтому каждый объект «пары» существует
-      в единственном экземпляре. Навешивать на него поля joint_groups нужно
-      ровно один раз — иначе повторный prepareDatabase() (после подгрузки
-      свежей базы) перезапишет массив, который прямо сейчас используется
-      в активном окне редактора ДЗ.
-    */
-    const jointEnrichedGroups = new WeakSet();
-    const jointEnrichedTeachers = new WeakSet();
+    let scheduleTools, lessonChanges = [], jointRequest;
 
-    function isIgnoredForJoint(sub, teach, room) {
-      const s = (sub || '').toLowerCase();
-      const t = (teach || '').trim();
-      const r = (room || '').trim();
-      if (!t && !r) return true;
-      const stopWords = ['самостоят', 'видеолекц', 'день для', 'библиот', 'каникул', 'выходн', 'празднич', 'дежурств', 'окно', 'самоподг'];
-      return stopWords.some(w => s.includes(w));
-    }
-
-    function getTeacherLastName(teachStr) {
-      if (!teachStr) return '';
-      const words = String(teachStr).match(/[А-Яа-яA-Za-z]+/g) || [];
-      // Добавлены 'пр', 'ст', 'преп' и другие сокращения званий
-      const titles = new Set(['проф', 'профессор', 'доц', 'доцент', 'ст', 'пр', 'преп', 'преподаватель', 'ас', 'асс', 'ассистент', 'каф', 'кафедра', 'зав']);
-      for (let i = 0; i < words.length; i++) {
-        const w = words[i].toLowerCase();
-        if (titles.has(w)) continue;
-        // Реальная фамилия преподавателя всегда длиннее 2 букв
-        if (w.length > 2) return w;
+    async function loadLessonChanges() {
+      const storageKey = 'mgpu_lesson_changes';
+      try {
+        const response = await fetchWithTimeout(WORKER_URL + '/api/lesson-changes', 4500);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const snapshot = await response.json();
+        if (!Array.isArray(snapshot.changes)) throw new Error('Invalid schedule changes');
+        lessonChanges = snapshot.changes;
+        try { localStorage.setItem(storageKey, JSON.stringify(lessonChanges)); } catch {}
+      } catch {
+        try { lessonChanges = JSON.parse(localStorage.getItem(storageKey) || '[]'); } catch {}
       }
-      return '';
     }
 
-    function normalizeSubjectForJoint(sub) {
-      if (!sub) return '';
-      return String(sub)
-        .toLowerCase()
-        .replace(/^[фf]\s*[\.\-_]?\s*\d+\s*/i, '') // убираем префиксы Ф.1 – Ф.5
-        .replace(/^(лек|лекция|пр|практ|практика|лаб|семинар)[\.\s]+/i, '')
-        .replace(/\((?:лек|лекция|пр|практ|практика|лаб|семинар|порог[^\)]*)\)/gi, '')
-        .replace(/[^a-zа-я0-9]/gi, '')
-        .trim();
-    }
-
-    function getTeacherLastName(teachStr) {
-      if (!teachStr) return '';
-      const words = String(teachStr).match(/[А-Яа-яA-Za-z]+/g) || [];
-      const titles = new Set(['проф', 'профессор', 'доц', 'доцент', 'ст', 'пр', 'преп', 'преподаватель', 'ас', 'асс', 'ассистент', 'каф', 'кафедра', 'зав']);
-      for (let i = 0; i < words.length; i++) {
-        const w = words[i].toLowerCase();
-        if (titles.has(w)) continue;
-        if (w.length > 2) return w;
+    function prepareTeacherLessons(lessons, name) {
+      for (const item of lessons) {
+        const groups = item.group.split(/,\s*/);
+        item.group = groups[0];
+        item.all_joint_groups = groups;
+        item.joint_groups = groups.slice(1);
+        if (/\((?:замена|зам\.?)\)/i.test(name)) item.is_substitute = true;
       }
-      return '';
-    }
-
-    function getCleanRoom(roomStr) {
-      if (!roomStr) return '';
-      const m = String(roomStr).match(/\d+[а-яa-z]?/i);
-      return m ? m[0].toLowerCase() : String(roomStr).toLowerCase().replace(/ауд[\.\s]*/gi, '').replace(/[^а-яa-z0-9]/gi, '');
-    }
-
-    function getJointSlotKey(w, d, p, subject, teacher, room) {
-      const normSub = normalizeSubjectForJoint(subject);
-      const teachKey = getTeacherLastName(teacher);
-      const roomKey = getCleanRoom(room);
-
-      if (!normSub) return '';
-
-      if (teachKey) {
-        return `${w}_${d}_${p}_${normSub}_t_${teachKey}`;
-      } else if (roomKey) {
-        return `${w}_${d}_${p}_${normSub}_r_${roomKey}`;
-      }
-      return '';
-    }
-
-    function enrichJointLessons(groupsDict) {
-      const slotMap = new Map();
-
-      // 1. Построение карты совместных слотов (для ВСЕХ предметов)
-      for (const [grpName, lessons] of Object.entries(groupsDict || {})) {
-        for (let i = 0; i < lessons.length; i++) {
-          const item = lessons[i];
-          if (isIgnoredForJoint(item.subject, item.teacher, item.room)) continue;
-
-          const key = getJointSlotKey(item.week, item.day, item.pair, item.subject, item.teacher, item.room);
-          if (!key) continue;
-
-          if (!slotMap.has(key)) slotMap.set(key, new Set());
-          slotMap.get(key).add(grpName);
-        }
-      }
-
-      // 2. Назначение списка совместных групп в карточки
-      for (const [grpName, lessons] of Object.entries(groupsDict || {})) {
-        for (let i = 0; i < lessons.length; i++) {
-          const item = lessons[i];
-          if (jointEnrichedGroups.has(item)) continue;
-          jointEnrichedGroups.add(item);
-
-          if (isIgnoredForJoint(item.subject, item.teacher, item.room)) {
-            item.all_joint_groups = [grpName];
-            item.joint_groups = [];
-            continue;
-          }
-
-          const key = getJointSlotKey(item.week, item.day, item.pair, item.subject, item.teacher, item.room);
-          const allGrps = (key && slotMap.has(key))
-            ? Array.from(slotMap.get(key)).sort((a, b) => a.localeCompare(b, 'ru'))
-            : [grpName];
-
-          if (allGrps.length > 1) {
-            item.all_joint_groups = allGrps;
-            item.joint_groups = allGrps.filter(g => g !== grpName);
-          } else {
-            item.all_joint_groups = [grpName];
-            item.joint_groups = [];
-          }
-        }
-      }
-      return slotMap;
+      return lessons;
     }
 
     function prepareDatabase(rawData) {
-      db = rawData;
+      db = scheduleTools.applyDatabaseChanges(rawData, lessonChanges);
       allGroups = Object.keys(db.groups || {});
-      const slotMap = enrichJointLessons(db.groups);
-
+      const joint = scheduleTools.buildJointIndex(db.groups);
+      for (const name of allGroups) {
+        db.groups[name] = scheduleTools.groupLessons(name, db.groups[name], [], joint);
+      }
       const unifiedTeachers = {};
-      for (const [rawName, lessons] of Object.entries(db.teachers || {})) {
-        const cleanName = normalizeTeacherName(rawName);
-        if (!unifiedTeachers[cleanName]) unifiedTeachers[cleanName] = [];
-        const isSub = /\((?:замена|зам\.?)\)/i.test(rawName);
-        for (let i = 0; i < lessons.length; i++) {
-          const lesson = lessons[i];
-          if (jointEnrichedTeachers.has(lesson)) {
-            unifiedTeachers[cleanName].push(lesson);
-            continue;
-          }
-          jointEnrichedTeachers.add(lesson);
-          const key = getJointSlotKey(lesson.week, lesson.day, lesson.pair, lesson.subject, cleanName, lesson.room);
-          const allGrps = (key && slotMap.has(key)) ? Array.from(slotMap.get(key)).sort() : [lesson.group];
-
-          const lessonObj = {
-            ...lesson,
-            is_substitute: isSub ? true : Boolean(lesson.is_substitute),
-            all_joint_groups: allGrps.length > 1 ? allGrps : [lesson.group],
-            joint_groups: allGrps.filter(g => g !== lesson.group)
-          };
-          unifiedTeachers[cleanName].push(lessonObj);
-        }
+      for (const [name, lessons] of Object.entries(db.teachers || {})) {
+        const cleanName = normalizeTeacherName(name);
+        (unifiedTeachers[cleanName] ??= []).push(...prepareTeacherLessons(lessons, name));
       }
       db.teachers = unifiedTeachers;
       allTeachers = Object.keys(db.teachers).sort((a, b) => a.localeCompare(b, 'ru'));
@@ -3496,10 +3390,9 @@
         // Расписание текущего профиля: студент -> groups, преподаватель -> teachers.
         db[kind === 'teacher' ? 'teachers' : 'groups'][name] = lessons;
 
-        // Парные группы всегда кладём в db.groups: по ним считается плашка
-        // «Совместно с …», и для преподавателя они тоже нужны.
+        // Преподавателю нужны группы для перехода к следующему заданию.
         const groupNames = new Set();
-        (lessons || []).forEach(l => { if (l.group) groupNames.add(l.group); });
+        if (kind === 'teacher') lessons.forEach(l => l.all_joint_groups.forEach(g => groupNames.add(g)));
         const extra = await Promise.allSettled(
           [...groupNames]
             .filter(g => g !== name && (index.groups || {})[g] && !db.groups[g])
@@ -3557,7 +3450,10 @@
         setOfflineState(true);
       }
       try {
-        const cachedData = await getCachedSchedule();
+        const [tools, cachedData] = await Promise.all([
+          import('./schedule-tools.mjs'), getCachedSchedule(), loadLessonChanges()
+        ]);
+        scheduleTools = tools;
 
         if (cachedData) {
           prepareDatabase(cachedData);
@@ -3586,6 +3482,8 @@
           loadWeekHomework();
           fetchNetworkSchedule().then((freshData) => {
             prepareDatabase(freshData);
+            initDateSelection();
+            renderDaysBar();
             render();
             checkSessionTabAvailability();
           }).catch((e) => {
@@ -4347,7 +4245,7 @@
       } else if (currentRole === "teacher" && currentTeacher) {
         teacherWeekHw = {};
         const teacherLessons = (db.teachers[currentTeacher] || []).filter(l => String(l.week) === String(weekNum));
-        const groups = [...new Set(teacherLessons.map(l => (l.group || '').trim()).filter(Boolean))];
+        const groups = [...new Set(teacherLessons.flatMap(l => l.all_joint_groups || [l.group]).filter(Boolean))];
         groups.forEach(grp => {
           const gKey = grp.toLowerCase();
           const cacheKey = `mgpu_hw_${gKey}_w${weekNum}`;
@@ -4396,7 +4294,7 @@
         if (!currentTeacher || !db.teachers[currentTeacher]) return;
 
         const teacherLessons = (db.teachers[currentTeacher] || []).filter(l => String(l.week) === String(weekNum));
-        const groups = [...new Set(teacherLessons.map(l => (l.group || '').trim()).filter(Boolean))];
+        const groups = [...new Set(teacherLessons.flatMap(l => l.all_joint_groups || [l.group]).filter(Boolean))];
 
         await Promise.all(groups.map(async (grp) => {
           const gKey = grp.toLowerCase();
@@ -5244,7 +5142,7 @@
               </div>
             </div>
             <div class="lesson-name">${hlHtml(item.subject, activeSearchQuery)}</div>
-            ${item.joint_groups && item.joint_groups.length > 0 ? `<div class="lesson-joint-badge">👥 <b>Совместно с:</b> ${item.joint_groups.map(escapeHtml).join(', ')}</div>` : ''}
+            ${item.joint_groups && item.joint_groups.length > 0 ? `<div class="lesson-joint-badge">👥 <b>Совместно с:</b> ${item.joint_groups.map(g => escapeHtml(g.replace(/\s+_.*_$/, ''))).join(', ')}</div>` : ''}
             <div class="lesson-info">
               ${currentRole === 'teacher' 
                 ? `<div class="lesson-target-group">👥 Группа: ${hlHtml(item.group, activeSearchQuery)}</div>` 
@@ -5655,7 +5553,7 @@
         db[key][name] = lessons;
 
         const groupNames = new Set();
-        (lessons || []).forEach(l => { if (l.group) groupNames.add(l.group); });
+        if (kind === 'teacher') lessons.forEach(l => l.all_joint_groups.forEach(g => groupNames.add(g)));
         const extra = await Promise.allSettled(
           [...groupNames]
             .filter(g => g !== name && (scheduleIndex.groups || {})[g] && !(db.groups || {})[g])

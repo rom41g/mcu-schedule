@@ -3,7 +3,7 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
-const CACHE_NAME = 'mgpu-schedule-v14';
+const CACHE_NAME = 'mgpu-schedule-v15';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -11,7 +11,9 @@ const ASSETS_TO_CACHE = [
   'manifest.json',
   'logo.png',
   'apple-touch-icon.png',
-  'data/index.json'
+  'data/index.json',
+  'data/joint.json',
+  'schedule-tools.mjs'
 ];
 
 /* Раньше здесь лежал schedule.json весом ~25 МБ, и cache.add() на этапе
@@ -77,6 +79,7 @@ self.addEventListener('fetch', (event) => {
 
   const isHtmlOrSchedule = event.request.mode === 'navigate' || 
                            url.endsWith('/index.html') || 
+                           url.includes('/data/') ||
                            url.endsWith('/session.json') ||
                            url.endsWith('schedule.json') ||
                            url.endsWith('/');

@@ -1,3 +1,6 @@
+import { snapshot } from "./lesson-editor.js";
+import { activeChanges, groupLessons } from "./schedule-tools.mjs";
+
 // All chat dates and delivery times are Moscow time (UTC+3).
 const prefix = "tg:group:";
 const days = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
@@ -53,6 +56,7 @@ function weekAt(index, date) {
 function catalog(env) {
   const requests = new Map();
   async function load(path) {
+    if (path === "changes") return snapshot(env);
     const url = new URL(path, env.PUBLIC_APP_URL || "https://www.mcu-schedule.ru/");
     const response = await fetch(url, { cf: { cacheEverything: true, cacheTtl: 300 } });
     if (!response.ok) throw new Error("Schedule HTTP " + response.status);
@@ -90,10 +94,13 @@ async function schedule(read, group, date, { automatic = false, upcoming = false
   const index = await read("data/index.json");
   const file = index.groups[group];
   if (!file) return automatic ? "" : "Группа не найдена. " + setup;
-  const [regular, session] = await Promise.all([
+  const [base, session, saved, joint] = await Promise.all([
     upcoming || weekAt(index, date) ? read("data/groups/" + encodeURIComponent(file)) : [],
-    read("session.json").catch(() => null)
+    read("session.json").catch(() => null),
+    read("changes"),
+    read("data/joint.json").catch(() => null)
   ]);
+  const regular = groupLessons(group, base, activeChanges(index.weeks, saved.changes), joint);
   const exams = session?.groups?.[group] || session?.groups?.[code(group)] || [];
   const iso = upcoming ? nextLessonDate(index, regular, exams, requested) : requested;
   if (!iso) {
@@ -114,7 +121,8 @@ async function schedule(read, group, date, { automatic = false, upcoming = false
   const blocks = lessons.map(item => [
     [item.type !== "Инфо" && time(item), item.is_substitute && "Замена", item.type !== "Пара" && item.type].filter(Boolean).join(" · "),
     [item.subject, item.subgroup && !item.subject?.endsWith(item.subgroup) && item.subgroup].filter(Boolean).join(" · "),
-    [item.teacher, item.room].filter(Boolean).join(" · ")
+    [item.teacher, item.room].filter(Boolean).join(" · "),
+    item.joint_groups?.length && "👥 Совместно с " + item.joint_groups.map(code).join(", ")
   ].filter(Boolean).join("\n"));
   if (!blocks.length) blocks.push("Занятий нет.");
   if (!session) blocks.push("Расписание сессии временно недоступно.");
