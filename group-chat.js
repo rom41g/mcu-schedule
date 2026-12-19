@@ -5,7 +5,8 @@ const setup = "Администратор чата может подключит
 const help = [
   "📚 Расписание ИИЯ МГПУ",
   setup,
-  "/schedule — пары сегодня\n/tomorrow — пары завтра\n/homework — ДЗ на эту неделю\n/homework next — ДЗ на следующую неделю",
+  "В чате с темами отправьте /setgroup в нужной теме. Команды и рассылка будут работать только там. Чтобы перенести бота, повторите настройку в другой теме.",
+  "/schedule — пары сегодня\n/schedule 21.12 — на конкретную дату (можно с годом)\n/tomorrow — ближайший день с занятиями начиная с завтра\n/homework — ДЗ на эту неделю\n/homework next — ДЗ на следующую неделю",
   "/stop — отключить рассылку (для администраторов). Чтобы снова включить её, отправьте /setgroup с группой."
 ].join("\n\n");
 
@@ -28,6 +29,21 @@ function moscow(timestamp, offset = 0) {
   return new Date(timestamp + (3 + 24 * offset) * 3600000);
 }
 
+function parseDate(input, today) {
+  const match = input.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/);
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  let year = today.getUTCFullYear();
+  // Prefer the nearby calendar year across the winter break.
+  if (match[3]) year = Number(match[3]);
+  else if (today.getUTCMonth() - month > 6) year++;
+  else if (month - today.getUTCMonth() > 6) year--;
+  const date = new Date(Date.UTC(year, month, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day) return null;
+  return date;
+}
+
 function weekAt(index, date) {
   const iso = date.toISOString().slice(0, 10);
   return Object.entries(index.weeks).find(([, range]) => range.start <= iso && iso <= range.end);
@@ -48,22 +64,49 @@ function catalog(env) {
   };
 }
 
-async function schedule(read, group, date, automatic = false) {
-  const iso = date.toISOString().slice(0, 10);
-  const day = days[date.getUTCDay()];
+function nextLessonDate(index, regular, exams, from) {
+  let next;
+  function consider(iso) {
+    if (iso >= from && (!next || iso < next)) next = iso;
+  }
+  for (const item of regular) {
+    if (item.type === "Инфо") continue;
+    const range = index.weeks[item.week];
+    if (!range || range.end < from) continue;
+    const weekday = days.findIndex(day => day.toUpperCase() === item.day);
+    if (weekday < 0) continue;
+    const date = new Date(range.start);
+    const offset = (weekday - date.getUTCDay() + 7) % 7;
+    date.setUTCDate(date.getUTCDate() + offset);
+    const iso = date.toISOString().slice(0, 10);
+    if (iso <= range.end) consider(iso);
+  }
+  for (const exam of exams) consider(exam.date);
+  return next;
+}
+
+async function schedule(read, group, date, { automatic = false, upcoming = false } = {}) {
+  const requested = date.toISOString().slice(0, 10);
   const index = await read("data/index.json");
-  const week = weekAt(index, date);
   const file = index.groups[group];
   if (!file) return automatic ? "" : "Группа не найдена. " + setup;
   const [regular, session] = await Promise.all([
-    week ? read("data/groups/" + encodeURIComponent(file)) : [],
+    upcoming || weekAt(index, date) ? read("data/groups/" + encodeURIComponent(file)) : [],
     read("session.json").catch(() => null)
   ]);
-  const lessons = regular.filter(item => String(item.week) === week?.[0] && item.day === day.toUpperCase());
   const exams = session?.groups?.[group] || session?.groups?.[code(group)] || [];
+  const iso = upcoming ? nextLessonDate(index, regular, exams, requested) : requested;
+  if (!iso) {
+    if (!session) throw new Error("Session unavailable");
+    return "Для " + code(group) + " в опубликованном расписании больше нет занятий.";
+  }
+  const selected = new Date(iso);
+  const day = days[selected.getUTCDay()];
+  const week = weekAt(index, selected);
+  const lessons = regular.filter(item => String(item.week) === week?.[0] && item.day === day.toUpperCase());
   lessons.push(...exams.filter(item => item.date === iso));
   if (!session && !lessons.length) throw new Error("Session unavailable");
-  if (automatic && !lessons.length) return "";
+  if (automatic && !lessons.some(item => item.type !== "Инфо")) return "";
 
   const time = item => (item.time || "").replaceAll(".", ":").replace(/\s*[-–—]\s*/g, "–");
   const start = item => time(item).split("–")[0].padStart(5, "0");
@@ -75,7 +118,8 @@ async function schedule(read, group, date, automatic = false) {
   ].filter(Boolean).join("\n"));
   if (!blocks.length) blocks.push("Занятий нет.");
   if (!session) blocks.push("Расписание сессии временно недоступно.");
-  return ["📅 " + code(group) + " · " + day + ", " + iso.slice(8) + "." + iso.slice(5, 7), ...new Set(blocks)].join("\n\n");
+  const label = iso !== requested ? "Ближайшие занятия\n" : "";
+  return [label + "📅 " + code(group) + " · " + day + ", " + iso.split("-").reverse().join("."), ...new Set(blocks)].join("\n\n");
 }
 
 async function homework(kv, read, group, date) {
@@ -153,36 +197,49 @@ export async function handleGroup(message, env, maintenance = null) {
   const joined = message.new_chat_members?.some(user => user.id === botId);
   const cmd = groupCommand(message, env);
   if (!cmd && !joined) return;
-  if (maintenance) return reply("🛠 " + (maintenance.message || "Идут технические работы."));
-  if (joined || cmd.name === "start" || cmd.name === "help") return reply(help);
-
   const read = catalog(env);
+  let outsideTopic = false;
   try {
     const config = await kv.get(prefix + id, "json");
+    // An absent thread denotes General, including older group subscriptions.
+    outsideTopic = Boolean(config && config.thread !== thread);
+    if (outsideTopic && (cmd?.name !== "setgroup" || maintenance)) return;
+    if (maintenance) return reply("🛠 " + (maintenance.message || "Идут технические работы."));
+    if (joined || cmd.name === "start" || cmd.name === "help") return reply(help);
     if (cmd.name === "setgroup" || cmd.name === "stop") {
-      if (!await isChatAdmin(env, message)) return reply("Настроить рассылку может только администратор чата.");
+      if (!await isChatAdmin(env, message)) {
+        if (outsideTopic) return;
+        return reply("Настроить рассылку может только администратор чата.");
+      }
       if (cmd.name === "stop") {
         if (!config) return reply("Рассылка ещё не настроена. " + setup);
         if (config.time) await save(kv, id, { ...config, time: null });
         return reply("Рассылка отключена. Команды /schedule и /homework доступны.");
       }
       const match = cmd.args.match(/^(.+?)\s+(\d{1,2}:\d{2})$/);
-      const time = match ? match[2].padStart(5, "0") : "07:30";
+      const time = match ? match[2].padStart(5, "0") : config?.time || "07:30";
       if (!/^([01]\d|2[0-3]):(00|15|30|45)$/.test(time)) return reply(setup);
       const group = Object.keys((await read("data/index.json")).groups)
         .find(name => code(name) === code(match ? match[1] : cmd.args));
       if (!group) return reply("Проверьте название группы. " + setup);
       await save(kv, id, { group, time, thread });
-      return reply("✅ " + code(group) + " · Буду присылать расписание в дни занятий в " + time + " МСК.\n/schedule — сегодня\n/tomorrow — завтра\n/homework — ДЗ на неделю\n/stop — отключить рассылку");
+      const location = thread || message.chat.is_forum ? " Команды и рассылка работают только в этой теме." : "";
+      return reply("✅ " + code(group) + " · Расписание в дни занятий в " + time + " МСК." + location + "\n/schedule — сегодня\n/schedule 21.12 — на дату\n/tomorrow — следующий день с парами\n/homework — ДЗ на неделю\n/stop — отключить рассылку");
     }
     if (!config) return reply(setup);
     if (cmd.name === "homework") {
       const next = /^(next|следующая)$/i.test(cmd.args);
       return reply(await homework(kv, read, config.group, moscow(Date.now(), next ? 7 : 0)));
     }
-    const tomorrow = cmd.name === "tomorrow" || /^(tomorrow|завтра)$/i.test(cmd.args);
-    return reply(await schedule(read, config.group, moscow(Date.now(), tomorrow ? 1 : 0)));
+    const upcoming = cmd.name === "tomorrow" || /^(tomorrow|завтра)$/i.test(cmd.args);
+    let date = moscow(Date.now(), upcoming ? 1 : 0);
+    if (!upcoming && cmd.args) {
+      date = parseDate(cmd.args, date);
+      if (!date) return reply("Проверьте дату. Например, /schedule 21.12 или /schedule 21.12.2026.");
+    }
+    return reply(await schedule(read, config.group, date, { upcoming }));
   } catch {
+    if (outsideTopic) return;
     return reply("Не удалось получить данные. Попробуйте ещё раз через несколько минут.");
   }
 }
@@ -205,7 +262,7 @@ export async function dailySchedules(env, timestamp) {
       const marker = "tg:sent:" + iso + ":" + id;
       try {
         if (await kv.get(marker)) continue;
-        const text = await schedule(read, metadata.group, date, true);
+        const text = await schedule(read, metadata.group, date, { automatic: true });
         if (!text) continue;
         const result = await send(env, id, metadata.thread, text);
         if (result.ok) await kv.put(marker, "1", { expirationTtl: 86400 });
