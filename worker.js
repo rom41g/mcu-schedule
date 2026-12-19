@@ -3,6 +3,8 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
+import { dailySchedules, handleGroup, tgCall } from "./group-chat.js";
+
 /*
   Базовый адрес мини-аппа. Держим его в одном месте, потому что он попадает
   в кнопку Telegram и в ссылки VK. При переезде на свой домен достаточно
@@ -532,17 +534,6 @@ async function listSubscribers(env) {
 
 /* Отправка с ограничением параллельности: при 30 rps Telegram начинает
    отвечать 429, поэтому идём небольшими пачками с паузой между ними. */
-async function tgCall(token, method, payload) {
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  let body = null;
-  try { body = await res.json(); } catch (e) {}
-  return { ok: res.ok && body && body.ok, status: res.status, body };
-}
-
 async function broadcastToSubscribers(env, token, text, photo) {
   const all = await listSubscribers(env);
   /* Пишем только тем, кто подтвердил диалог: остальным Telegram вернёт 403
@@ -2265,10 +2256,16 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
 
 export default {
   /* ============================================================
-     ПЛАНОВЫЙ ЗАПУСК ПО РАСПИСАНИЮ В 02:59 МСК (CRON: 59 23 * * *)
+     Рассылка каждые 15 минут и ротация статистики в 02:59 МСК
   ============================================================ */
   async scheduled(event, env, ctx) {
     if (!env.STATS_KV) return;
+    if (event.cron === "*/15 * * * *") {
+      if (env.TG_TOKEN && !(await getMaintenanceState(env)).active) {
+        await dailySchedules(env, event.scheduledTime);
+      }
+      return;
+    }
     ctx.waitUntil((async () => {
       try {
         const raw = (await env.STATS_KV.get("stats:summary", "json")) || {};
@@ -2335,8 +2332,15 @@ export default {
       /* В вебхук Telegram сообщение всё равно надо отправить: иначе человек,
          написавший боту, получит тишину и решит, что бот сломан. */
       if (url.pathname === "/" && request.method === "POST" && TG_TOKEN) {
+        if (TG_WEBHOOK_SECRET && request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== TG_WEBHOOK_SECRET) {
+          return new Response("Unauthorized", { status: 401 });
+        }
         try {
           const update = await request.clone().json();
+          if (["group", "supergroup"].includes(update.message?.chat?.type)) {
+            await handleGroup(update.message, env, maintenanceState);
+            return new Response("ok");
+          }
           const chatId = update?.message?.chat?.id;
           if (chatId) {
             await tgCall(TG_TOKEN, "sendMessage", {
@@ -3209,6 +3213,11 @@ export default {
         if (incomingSecret !== TG_WEBHOOK_SECRET) {
           return new Response("Unauthorized", { status: 401 });
         }
+      }
+
+      if (TG_TOKEN && ["group", "supergroup"].includes(data.message?.chat?.type)) {
+        await handleGroup(data.message, env);
+        return new Response("ok");
       }
 
       if (data.message && data.message.text && TG_TOKEN) {
