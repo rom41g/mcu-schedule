@@ -41,7 +41,7 @@ export async function snapshot(env) {
   return response.json();
 }
 
-async function source(env, path) {
+export async function source(env, path) {
   const response = await fetch(new URL("data/" + path, env.PUBLIC_APP_URL || "https://www.mcu-schedule.ru/"), {
     cf: { cacheEverything: true, cacheTtl: 60 }
   });
@@ -53,8 +53,8 @@ function invalid(error, status = 400) {
   return Response.json({ error }, { status });
 }
 
-export async function editorRequest(request, env) {
-  if (!env.ADMIN_SECRET_KEY || request.headers.get("x-admin-key") !== env.ADMIN_SECRET_KEY) {
+export async function editorRequest(request, env, authenticated = false) {
+  if (!authenticated) {
     return invalid("Доступ запрещён", 403);
   }
   const url = new URL(request.url);

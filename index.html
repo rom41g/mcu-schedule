@@ -2394,23 +2394,8 @@
     }
 
     function isAdminHwAuthor(author) {
-      if (!author) return false;
-      if (author.is_admin === true) return true;
-      const badge = (author.badge || '').trim().toLowerCase();
-      return badge === '@kommunalkamus' || badge === 'kommunalkamus';
-    }
-
-    /* Тот же админ, что знает сервер: по числовому ID или нику.
-       Ник Telegram отдаёт не всегда, поэтому одного сравнения мало. */
-    const CLIENT_ADMIN_TG_ID = "671920144";
-    const CLIENT_ADMIN_TG_USERNAME = "kommunalkamus";
-
-    function isAdminTgUser(tgUser) {
-      if (!tgUser || !tgUser.id) return false;
-      if (String(tgUser.id) === CLIENT_ADMIN_TG_ID) return true;
-      const uname = String(tgUser.username || "").trim().replace(/^@/, "").toLowerCase();
-      return Boolean(uname) && uname === CLIENT_ADMIN_TG_USERNAME;
-    }
+            return author?.is_admin === true;
+        }
 
     /* Проверяем техработы до всего остального: если режим включён,
        показываем заглушку и не грузим расписание. */
@@ -4093,69 +4078,21 @@
     }
 
     /* ========== НЕБЛОКИРУЮЩАЯ ЗАГРУЗКА ДЗ ========== */
-    function getFallbackAuthorIdentity() {
-      if (isInsideVK) {
-        const vkName = window.currentVkUserName || (currentRole === "teacher" ? `Преподаватель ${currentTeacher}` : "Студент ВКонтакте");
-        const vkUid = new URLSearchParams(window.location.search).get('vk_user_id') || 'vk_guest';
-        return {
-          id: `vk_${vkUid}`,
-          platform: 'vk',
-          badge: vkName,
-          name: vkName
-        };
-      }
-
-      /*
-        В Telegram личность известна по initDataUnsafe — это настоящий ID,
-        одинаковый на всех устройствах. Раньше и здесь брался случайный
-        mgpu_guest_uid: запись подписывалась «web_xxxx», и удалить её
-        с другого телефона было невозможно.
-        Сервер всё равно берёт автора из проверенного initData;
-        этот объект — запасной путь для просмотра на клиенте.
-      */
-      const tgUser = getTelegramUser();
-      /* Запись помечается как «tg_…» только когда initData подписана:
-         иначе сервер не сможет подтвердить личность и ответит 403. */
-      const hasSignedInit = Boolean(tg && tg.initData);
-
-      if (tgUser && tgUser.id) {
-        /* Админ в мини-аппе должен видеть, что может править чужое ДЗ:
-           иначе интерфейс зря блокировал бы ему поле и кнопку. */
-        const adminUser = typeof isAdminTgUser === 'function' && isAdminTgUser(tgUser);
-        const displayName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ');
-        const badge = tgUser.username
-          ? `@${tgUser.username}`
-          : (displayName || (currentRole === 'teacher' ? `Преподаватель ${currentTeacher}` : 'Студент'));
-
-        if (hasSignedInit) {
-          return {
-            id: `tg_${tgUser.id}`,
-            platform: 'tg',
-            badge: badge,
-            name: displayName || 'Студент',
-            is_admin: adminUser
-          };
+    function homeworkHeaders() {
+        const headers = { "Content-Type": "application/json" };
+        const initData = getTgApp()?.initData;
+        if (initData) {
+            headers.Authorization = "tma " + initData;
+        } else {
+            const key = "mgpu_hw_secret_v2";
+            let secret = localStorage.getItem(key);
+            if (!secret) {
+                secret = crypto.randomUUID();
+                localStorage.setItem(key, secret);
+            }
+            headers.Authorization = "Bearer " + secret;
         }
-
-        /* Telegram-объект есть, а подписи нет (открыли ссылку вне мини-аппа).
-           Автора подписать настоящим именем можно, но id остаётся
-           локальным — иначе сервер откажет в записи. */
-        return {
-          id: getOrCreateGuestId(),
-          platform: 'tg',
-          badge: badge,
-          name: displayName || 'Студент',
-          is_admin: adminUser
-        };
-      }
-
-      const defaultName = currentRole === "teacher" ? `Преподаватель ${currentTeacher}` : 'Студент';
-      return {
-        id: getOrCreateGuestId(),
-        platform: 'web',
-        badge: defaultName,
-        name: defaultName
-      };
+        return headers;
     }
 
     /* Пользователь Telegram: сначала из initDataUnsafe, а если его там нет —
@@ -4219,11 +4156,11 @@
       return `${day}_${pair}_${cleanSub}${cleanSubgrp ? '_' + cleanSubgrp : ''}`;
     }
 
-    async function fetchWithTimeout(url, timeoutMs = 8000) {
+    async function fetchWithTimeout(url, timeoutMs = 8000, headers = {}) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+        const response = await fetch(url, { headers, signal: controller.signal, cache: 'no-store' });
         clearTimeout(timer);
         /* Техработы могут включить, пока приложение уже открыто: тогда
            любая заглушка вместо данных превращается в понятное окно. */
@@ -4278,7 +4215,7 @@
         }
 
         try {
-          const res = await fetchWithTimeout(`${WORKER_URL}/api/hw?group=${encodeURIComponent(currentGroup)}&week=${weekNum}`, 8000);
+          const res = await fetchWithTimeout(`${WORKER_URL}/api/hw?group=${encodeURIComponent(currentGroup)}&week=${weekNum}`, 8000, homeworkHeaders());
           if (res.ok) {
             const freshData = await res.json();
             currentWeekHw = freshData;
@@ -4305,7 +4242,7 @@
           }
 
           try {
-            const res = await fetchWithTimeout(`${WORKER_URL}/api/hw?group=${encodeURIComponent(grp)}&week=${weekNum}`, 8000);
+            const res = await fetchWithTimeout(`${WORKER_URL}/api/hw?group=${encodeURIComponent(grp)}&week=${weekNum}`, 8000, homeworkHeaders());
             if (res.ok) {
               const data = await res.json();
               teacherWeekHw[gKey] = data;
@@ -4404,17 +4341,7 @@
        Правило то же, что на сервере: автор записи или админ. Для старых
        записей без платформы сравниваем ещё и с прежним id браузера. */
     function canEditHwEntry(hwItem) {
-      if (!hwItem) return true;
-      const me = getFallbackAuthorIdentity();
-      if (me.is_admin) return true;
-      /* Правило сервера: переписать запись может её автор, сам админ
-         и ник админа — но он есть не у всех старых записей. Сравниваем
-         ещё и числовой ID: иначе Mini App под ником видел «чужое». */
-      if (isAdminHwAuthor(hwItem.author)) return true;
-      const authorId = hwItem.author && hwItem.author.id;
-      if (authorId && authorId === `tg_${CLIENT_ADMIN_TG_ID}`) return true;
-      if (!authorId) return true;
-      return authorId === me.id;
+        return !hwItem || hwItem.canEdit === true;
     }
 
     function hwSetSaveControlsState(enabled, label) {
@@ -4443,7 +4370,7 @@
     function syncHwAfterSave(group, week, lessonKey, text, savedData) {
       const payload = savedData || {
         text: text,
-        author: getFallbackAuthorIdentity(),
+            canEdit: true,
         joint_groups: [group]
       };
       const gKey = (group || '').trim().toLowerCase();
@@ -4623,14 +4550,10 @@
         lessonKey: lessonKey,
         text: text,
         jointGroups: jointGroups || [group],
-        author: getFallbackAuthorIdentity(),
         isDelete: false
       };
 
-      const headers = { "Content-Type": "application/json" };
-      if (tg && tg.initData) {
-        headers["Authorization"] = `tma ${tg.initData}`;
-      }
+        const headers = homeworkHeaders();
 
       /* Таймаут и понятные сообщения: раньше любой обрыв связи давал
          сырое «Failed to fetch» и пользователь не понимал, что делать. */
@@ -4867,8 +4790,7 @@
     /* Удаление идёт тем же путём, что и сохранение: таймаут, повтор при
        сбое сети и понятный текст ошибки вместо «Failed to fetch». */
     async function postHwDelete(payload) {
-      const headers = { "Content-Type": "application/json" };
-      if (tg && tg.initData) headers["Authorization"] = `tma ${tg.initData}`;
+            const headers = homeworkHeaders();
 
       const send = async () => {
         const controller = new AbortController();
@@ -4934,7 +4856,6 @@
           // Пишем ровно в те группы, где лежит эта запись, иначе удаление
           // уходит в KV-ключ соседней пары и задание остаётся на месте.
           jointGroups: ctx.item?.all_joint_groups || ctx.item?.joint_groups || ctx.jointGroups || [ctx.group],
-          author: getFallbackAuthorIdentity(),
           isDelete: true
         };
 
@@ -4974,7 +4895,6 @@
           week: nextLesson.week,
           lessonKey: nextKey,
           jointGroups: nextLesson.all_joint_groups || [targetGroup],
-          author: getFallbackAuthorIdentity(),
           isDelete: true
         };
 

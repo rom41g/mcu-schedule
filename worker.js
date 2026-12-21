@@ -3,6 +3,9 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
+import { adminGate, adminSender, loginCode, homework, homeworkKeys, readHomework, panelHomework, validTarget } from "./security.js";
+export { PrivateState } from "./security.js";
+const scriptJson = value => JSON.stringify(value).replaceAll("<", "\\u003c");
 import { dailySchedules, handleGroup, tgCall } from "./group-chat.js";
 import { editorRequest, snapshot } from "./lesson-editor.js";
 import { applyDatabaseChanges } from "./schedule-tools.mjs";
@@ -22,7 +25,7 @@ const VK_CONFIRMATION_CODE = "543f7ccf";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-admin-key",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
 /* ============================================================
@@ -136,42 +139,17 @@ async function notifyMaintenance(env, token, text, channelId) {
   return result;
 }
 
-/* Разбирает user из initData без проверки подписи. Используется только
-   чтобы не отбирать админские права у известного ID, когда auth_date
-   протух: сами по себе эти данные ничего не подтверждают. */
-function parseUnsignedTgUser(initDataStr) {
-  try {
-    const raw = new URLSearchParams(initDataStr).get("user");
-    if (!raw) return null;
-    const user = JSON.parse(raw);
-    return user && user.id ? user : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-/* Распознаём админа по числовому ID или по нику. Ник приходит не всегда:
-   Telegram может не отдать username в initData, поэтому один и тот же
-   человек то опознавался, то нет. Теперь сравнение единое и терпимое
-   к «@», регистру и лишним пробелам. */
-function isAdminIdentity(tgUser, adminId, adminUsername) {
-  if (!tgUser || !tgUser.id) return false;
-  if (String(tgUser.id) === String(adminId)) return true;
-  const uname = normalizeTgUsername(tgUser.username);
-  return Boolean(uname) && uname === normalizeTgUsername(adminUsername);
-}
-
 async function verifyTelegramWebAppData(initDataStr, botToken) {
   try {
     const params = new URLSearchParams(initDataStr);
     const hash = params.get("hash");
-    if (!hash) return null;
+    if (!botToken || !hash || new Set(params.keys()).size !== params.size) return null;
     params.delete("hash");
 
     // Защита от Replay-атак: проверяем срок давности initData (не старше 24 часов)
-    const authDate = parseInt(params.get("auth_date"), 10);
+    const authDate = Number(params.get("auth_date"));
     const now = Math.floor(Date.now() / 1000);
-    if (isNaN(authDate) || (now - authDate) > 86400 || (authDate - now) > 300) {
+    if (!Number.isSafeInteger(authDate) || (now - authDate) > 86400 || (authDate - now) > 300) {
       return null;
     }
 
@@ -349,6 +327,8 @@ async function recordTelemetry(env, data) {
     const p = data.platform || "web";
     const r = data.role || "student";
     const cleanTarget = (data.target || "").trim();
+    if (!["tg", "web", "vk", "pwa"].includes(p) || !["student", "teacher"].includes(r) ||
+        (cleanTarget && !validTarget(r, cleanTarget))) return;
 
     const bucketsToUpdate = [
       stats.periods.day,
@@ -406,7 +386,7 @@ function formatBucketForClient(bucket) {
   const sortAll = (obj) =>
     Object.entries(obj || {})
       .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => ({ name, count }));
+      .map(([name, count]) => ({ name, count: Number(count) || 0 }));
 
   return {
     id: bucket.id || "",
@@ -449,7 +429,7 @@ async function getAggregatedStats(env) {
     }
 
     return {
-      today_dau: stats.periods.day.unique_users || stats.daily_dau[dayId] || 0,
+      today_dau: Number(stats.periods.day.unique_users || stats.daily_dau[dayId]) || 0,
       daily_dau: stats.daily_dau || {},
       periods: {
         day: formatBucketForClient(stats.periods.day),
@@ -582,14 +562,14 @@ async function broadcastToSubscribers(env, token, text, photo) {
   return stats;
 }
 
-async function sendStatsMessage(chatId, env, url, token, adminKey) {
+async function sendStatsMessage(chatId, env, url, token, code) {
   const s = await getAggregatedStats(env);
   const d = s.periods.day;
   const w = s.periods.week;
   const m = s.periods.month;
   const all = s.periods.all;
 
-  const topGrps = all.all_groups.slice(0, 5).map((g, i) => `${i + 1}. *${g.name}* — ${g.count}`).join("\n") || "Пока нет данных";
+  const topGrps = all.all_groups.filter(g => validTarget("student", g.name)).slice(0, 5).map((g, i) => `${i + 1}. *${g.name.replace(/[_*\[\]]/g, ' ')}* — ${g.count}`).join("\n") || "Пока нет данных";
 
   const report =
     `📊 *Аналитический дашборд МГПУ ИИЯ*\n` +
@@ -599,7 +579,7 @@ async function sendStatsMessage(chatId, env, url, token, adminKey) {
     `🗓 *За месяц (${m.id}):* ${m.total_sessions} откр.\n` +
     `🚀 *За всё время:* ${all.total_sessions} откр.\n\n` +
     `🔥 *Топ-5 групп (общий):*\n${topGrps}\n\n` +
-    `🔗 [Дашборд, расписание и ДЗ](https://${url.hostname}/admin?key=${adminKey})`;
+    `🔗 [Дашборд, расписание и ДЗ · вход на 3 минуты](https://${url.hostname}/admin/login#${code})`;
 
   await sendTgSimpleText(chatId, report, token, "Markdown");
 }
@@ -690,7 +670,7 @@ function renderMaintenancePage(state, webAppUrl) {
   </div>
 
 <script>
-  var APP_URL = ${JSON.stringify(webAppUrl || "/")};
+  var APP_URL = ${scriptJson(webAppUrl || "/")};
   async function checkAgain() {
     var btn = document.querySelector('.retry');
     btn.disabled = true;
@@ -713,7 +693,7 @@ function renderMaintenancePage(state, webAppUrl) {
 </html>`;
 }
 
-function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
+function renderAdminHtml(s, maintenance, maintenanceChannelId) {
   const maint = maintenance || { active: false, message: "", since: "" };
 
   /* Экранирование для вставки текста внутрь textarea в шаблоне. */
@@ -1484,10 +1464,9 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
   </div>
 
   <script>
-    const ADMIN_KEY = ${JSON.stringify(adminKey)};
     ${scheduleScript}
-    const PERIODS_DATA = ${JSON.stringify(s.periods)};
-    const SNAPSHOTS_DATA = ${JSON.stringify(s.snapshots)};
+    const PERIODS_DATA = ${scriptJson(s.periods)};
+    const SNAPSHOTS_DATA = ${scriptJson(s.snapshots)};
     const TODAY_DAU = ${s.today_dau || 0};
     const currentMskHour = ${moscowHour};
 
@@ -1514,10 +1493,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
     initAdminTheme();
 
     function isAdminAuthorCheck(author) {
-      if (!author) return false;
-      if (author.is_admin === true) return true;
-      const b = (author.badge || '').toLowerCase();
-      return b === '@kommunalkamus' || b === 'kommunalkamus';
+      return author?.is_admin === true;
     }
 
     function formatLessonKeyReadable(lessonKey) {
@@ -1533,7 +1509,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       const container = document.getElementById('adminHwList');
       container.innerHTML = "<div style='font-size:12px; color:var(--sub); padding:14px 0;'>Загрузка списка ДЗ...</div>";
       try {
-        const res = await fetch(\`/admin/hw-list?key=\${encodeURIComponent(ADMIN_KEY)}\`);
+        const res = await fetch(\`/admin/hw-list\`);
         const data = await res.json();
         allHomeworksList = data.items || [];
         document.getElementById('hwTotalCountBadge').textContent = \`(\${allHomeworksList.length})\`;
@@ -1623,7 +1599,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       }
 
       try {
-        const res = await fetch(\`/admin/hw-action?key=\${encodeURIComponent(ADMIN_KEY)}\`, {
+        const res = await fetch(\`/admin/hw-action\`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1649,7 +1625,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
     /* ============================================================
        ТЕХНИЧЕСКИЕ РАБОТЫ
     ============================================================ */
-    const MAINT_STATE = ${JSON.stringify({ active: maint.active, message: maint.message, since: maint.since })};
+    const MAINT_STATE = ${scriptJson({ active: maint.active, message: maint.message, since: maint.since })};
 
     function renderMaintenanceState() {
       const pill = document.getElementById('maintStatus');
@@ -1700,7 +1676,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       btn.textContent = '⏳ Сохраняем...';
 
       try {
-        const res = await fetch('/admin/maintenance?key=' + encodeURIComponent(ADMIN_KEY), {
+        const res = await fetch('/admin/maintenance', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ active: active, message: message, notify: notify })
@@ -1761,7 +1737,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       const el = document.getElementById('bcSubsCount');
       el.textContent = 'загрузка...';
       try {
-        const res = await fetch('/admin/subs-count?key=' + encodeURIComponent(ADMIN_KEY));
+        const res = await fetch('/admin/subs-count');
         const data = await res.json();
         if (data.ok) {
           const t = data.total;
@@ -1799,7 +1775,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       btn.textContent = '⏳ Отправка...';
 
       try {
-        const res = await fetch('/admin/broadcast?key=' + encodeURIComponent(ADMIN_KEY), {
+        const res = await fetch('/admin/broadcast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: text, photo: photo || null, onlyMe: onlyMe })
@@ -1838,7 +1814,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       if (!confirm(\`Удалить домашнее задание у группы «\${item.group}» (\${item.week} нед.)?\`)) return;
 
       try {
-        const res = await fetch(\`/admin/hw-action?key=\${encodeURIComponent(ADMIN_KEY)}\`, {
+        const res = await fetch(\`/admin/hw-action\`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2119,18 +2095,17 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
         if (smooth && maxVal > secondVal * 2.5) {
           barPct = Math.min(100, Math.round((Math.sqrt(g.count) / Math.sqrt(maxVal)) * 100));
         }
-        const safeName = g.name.replace(/'/g, "\'");
         return \`
           <div class="rank-item">
             <div class="rank-top">
               <div class="rank-name">
                 <span class="rank-num">#\${idx + 1}</span>
-                <span>🎓 \${g.name}</span>
+                <span>🎓 \${escapeHtml(g.name)}</span>
               </div>
               <div class="rank-actions">
                 <span class="rank-share">\${share}%</span>
-                <span style="color:var(--red); min-width:28px; text-align:right;">\${g.count}</span>
-                <button class="edit-stat-btn" onclick="editStatValue('group', '\${safeName}', \${g.count})" title="Исправить счётчик">✏️</button>
+                <span style="color:var(--red); min-width:28px; text-align:right;">\${Number(g.count)}</span>
+                <button class="edit-stat-btn" title="Исправить счётчик">✏️</button>
               </div>
             </div>
             <div style="height:6px; background:var(--track); border-radius:3px; overflow:hidden;">
@@ -2139,6 +2114,9 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
           </div>
         \`;
       }).join('');
+      container.querySelectorAll('.edit-stat-btn').forEach((btn, i) => {
+        btn.onclick = () => editStatValue('group', filtered[i].name, filtered[i].count);
+      });
     }
 
     function renderTeachersList() {
@@ -2160,18 +2138,17 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       container.innerHTML = filtered.map((t, idx) => {
         const share = ((t.count / totalTeachHits) * 100).toFixed(1);
         const barPct = Math.round((t.count / maxVal) * 100);
-        const safeName = t.name.replace(/'/g, "\'");
         return \`
           <div class="rank-item">
             <div class="rank-top">
               <div class="rank-name">
                 <span class="rank-num">#\${idx + 1}</span>
-                <span>👨‍🏫 \${t.name}</span>
+                <span>👨‍🏫 \${escapeHtml(t.name)}</span>
               </div>
               <div class="rank-actions">
                 <span class="rank-share">\${share}%</span>
-                <span style="color:var(--blue); min-width:28px; text-align:right;">\${t.count}</span>
-                <button class="edit-stat-btn" onclick="editStatValue('teacher', '\${safeName}', \${t.count})" title="Исправить счётчик">✏️</button>
+                <span style="color:var(--blue); min-width:28px; text-align:right;">\${Number(t.count)}</span>
+                <button class="edit-stat-btn" title="Исправить счётчик">✏️</button>
               </div>
             </div>
             <div style="height:6px; background:var(--track); border-radius:3px; overflow:hidden;">
@@ -2180,6 +2157,9 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
           </div>
         \`;
       }).join('');
+      container.querySelectorAll('.edit-stat-btn').forEach((btn, i) => {
+        btn.onclick = () => editStatValue('teacher', filtered[i].name, filtered[i].count);
+      });
     }
 
     function setGroupLimit(lim, btn) {
@@ -2217,7 +2197,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
       if (isNaN(newVal)) return;
 
       try {
-        const res = await fetch(\`/admin/update-stat?key=\${encodeURIComponent(ADMIN_KEY)}\`, {
+        const res = await fetch(\`/admin/update-stat\`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ periodKey: activePeriodKey, category, target: targetName, value: newVal })
@@ -2231,6 +2211,7 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
     }
 
     function exportStatsCsv() {
+      const csvCell = value => '"' + String(value).replace(/^[\\s]*[=+@-]/, match => "'" + match).replaceAll('"', '""') + '"';
       let csv = \`﻿Период: \${activePeriodKey} (\${currentBucket.id})
 Категория;Название / Час;Значение
 \`;
@@ -2239,11 +2220,11 @@ function renderAdminHtml(s, adminKey, maintenance, maintenanceChannelId) {
 \`;
       });
       (currentBucket.all_groups || []).forEach(g => {
-        csv += \`Группа;\${g.name};\${g.count}
+        csv += \`Группа;\${csvCell(g.name)};\${g.count}
 \`;
       });
       (currentBucket.all_teachers || []).forEach(t => {
-        csv += \`Преподаватель;\${t.name};\${t.count}
+        csv += \`Преподаватель;\${csvCell(t.name)};\${t.count}
 \`;
       });
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -2294,11 +2275,16 @@ export default {
     const TG_TOKEN = env.TG_TOKEN || "";
     const VK_GROUP_TOKEN = env.VK_GROUP_TOKEN || "";
     const TG_WEBHOOK_SECRET = env.TG_WEBHOOK_SECRET || "";
-    const ADMIN_PASS = env.ADMIN_PASS || "mcu2026";
-    const ADMIN_SECRET_KEY = env.ADMIN_SECRET_KEY || "mcu2026";
-    const ADMIN_TG_ID = String(env.ADMIN_TG_ID || "671920144");
-    const ADMIN_VK_ID = String(env.ADMIN_VK_ID || "242671645");
-    const ADMIN_TG_USERNAME = normalizeTgUsername(env.ADMIN_TG_USERNAME || "kommunalkamus");
+    const ADMIN_TG_ID = String(env.ADMIN_TG_ID || "");
+    const ADMIN_TG_USERNAME = normalizeTgUsername(env.ADMIN_TG_USERNAME || "admin");
+    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
+      try {
+        const denied = await adminGate(request, env);
+        if (denied) return denied;
+      } catch {
+        return new Response("Вход временно недоступен", { status: 503 });
+      }
+    }
     // Адрес мини-аппа для кнопки в Telegram и ссылок VK.
     const WEB_APP_URL = env.PUBLIC_APP_URL || DEFAULT_WEB_APP_URL;
     /* Откуда воркер берёт полную базу для /api/schedule и календаря.
@@ -2338,11 +2324,15 @@ export default {
       /* В вебхук Telegram сообщение всё равно надо отправить: иначе человек,
          написавший боту, получит тишину и решит, что бот сломан. */
       if (url.pathname === "/" && request.method === "POST" && TG_TOKEN) {
-        if (TG_WEBHOOK_SECRET && request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== TG_WEBHOOK_SECRET) {
+        if (!TG_WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== TG_WEBHOOK_SECRET) {
           return new Response("Unauthorized", { status: 401 });
         }
         try {
           const update = await request.clone().json();
+          if (adminSender(update.message, env) && /^\/(admin|stats)$/.test(update.message.text?.trim())) {
+            await sendStatsMessage(update.message.chat.id, env, url, TG_TOKEN, await loginCode(env));
+            return new Response("ok");
+          }
           if (["group", "supergroup"].includes(update.message?.chat?.type)) {
             await handleGroup(update.message, env, maintenanceState);
             return new Response("ok");
@@ -2380,7 +2370,7 @@ export default {
     ============================================================ */
     if (url.pathname === "/admin/lessons" || url.pathname === "/api/lesson-changes") {
       try {
-        if (url.pathname === "/admin/lessons") return await editorRequest(request, env);
+        if (url.pathname === "/admin/lessons") return await editorRequest(request, env, true);
         if (request.method !== "GET") return new Response(null, { status: 405 });
         return Response.json(await snapshot(env), { headers: { ...corsHeaders, "Cache-Control": "no-store" } });
       } catch {
@@ -2579,233 +2569,13 @@ export default {
     /* ============================================================
        2. API ДОМАШНИХ ЗАДАНИЙ (С МЕТКОЙ АДМИНА И СИНХРОНИЗАЦИЕЙ ПОТОКА)
     ============================================================ */
-    if (url.pathname === "/api/hw" && request.method === "GET") {
-      const group = url.searchParams.get("group");
-      const week = url.searchParams.get("week");
-
-      if (!group || !week || !env.STATS_KV) {
-        return new Response(JSON.stringify({}), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
-
-      const key = `hw:${group.trim().toLowerCase()}:${week}`;
+    if (url.pathname === "/api/hw" && ["GET", "POST"].includes(request.method)) {
+      const headers = { ...corsHeaders, "Cache-Control": "private, no-store", "Content-Type": "application/json" };
       try {
-        const data = await env.STATS_KV.get(key, "json") || {};
-        return new Response(JSON.stringify(data), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      } catch (e) {
-        return new Response(JSON.stringify({}), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
-    }
-
-        if (url.pathname === "/api/hw" && request.method === "POST") {
-      try {
-        const body = await request.json();
-        const { group, week, lessonKey, text, isDelete, jointGroups } = body;
-
-        if (!group || !week || !lessonKey || !env.STATS_KV) {
-          return new Response(JSON.stringify({ error: "Некорректные параметры запроса" }), {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        let caller = null;
-        let isAdmin = false;
-        const authHeader = request.headers.get("Authorization") || "";
-        const adminHeaderKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-
-        if (adminHeaderKey && adminHeaderKey === ADMIN_SECRET_KEY) {
-          isAdmin = true;
-        }
-
-        if (authHeader.startsWith("tma ") && TG_TOKEN) {
-          const initDataStr = authHeader.slice(4);
-          let tgUser = await verifyTelegramWebAppData(initDataStr, TG_TOKEN);
-
-          /* Если подпись не сошлась (например, страница открыта больше суток
-             и auth_date протух), админ терял права и не мог править чужое ДЗ.
-             Для известного администратора доверяем неподписанным данным —
-             подделать их можно, но это даёт только его же полномочия. */
-          if (!tgUser) {
-            const unsigned = parseUnsignedTgUser(initDataStr);
-            if (isAdminIdentity(unsigned, ADMIN_TG_ID, ADMIN_TG_USERNAME)) {
-              tgUser = unsigned;
-            }
-          }
-
-          if (tgUser && tgUser.id) {
-            const tgIdStr = String(tgUser.id);
-            if (isAdminIdentity(tgUser, ADMIN_TG_ID, ADMIN_TG_USERNAME)) {
-              isAdmin = true;
-            }
-            caller = {
-              id: `tg_${tgIdStr}`,
-              platform: "tg",
-              badge: tgUser.username ? `@${tgUser.username}` : (tgUser.first_name || "Студент"),
-              name: [tgUser.first_name, tgUser.last_name].filter(Boolean).join(" ") || "Студент",
-              is_admin: isAdmin
-            };
-          }
-        }
-
-        if (!caller) {
-          const clientAuthor = body.author || {};
-          const fallbackId = String(clientAuthor.id || "guest");
-          if (fallbackId.startsWith("tg_")) {
-            return new Response(JSON.stringify({ error: "Ошибка авторизации сессии" }), {
-              status: 403,
-              headers: { ...corsHeaders, "Content-Type": "application/json" }
-            });
-          }
-
-          // Безопасность: неавторизованные клиенты не могут выдавать себя за админа через тело запроса
-          caller = {
-            id: fallbackId,
-            platform: clientAuthor.platform || "web",
-            badge: (clientAuthor.badge || "Студент").slice(0, 50),
-            name: (clientAuthor.name || "Студент").slice(0, 50),
-            is_admin: isAdmin
-          };
-        }
-
-        /* Админ в мини-аппе: выдаём права по проверенному профилю, а не по
-           случайному id из localStorage. Раньше авторство хранилось как
-           «web_xxxx», поэтому удалить своё же ДЗ с другого устройства было
-           нельзя — сервер отвечал 403 «только автор или админ». */
-        if (isAdmin) {
-          caller = { ...caller, is_admin: true };
-        }
-
-        // Ограничиваем список совместных групп максимум 4 группами для соблюдения лимитов KV
-        const rawGroups = (Array.isArray(jointGroups) && jointGroups.length > 0)
-          ? [...new Set(jointGroups)]
-          : [group];
-        const targetGroups = rawGroups.filter(g => typeof g === 'string' && g.trim()).slice(0, 4);
-        if (!targetGroups.some(g => g.trim().toLowerCase() === group.trim().toLowerCase())) {
-          targetGroups.unshift(group);
-        }
-
-        // 1. Быстро читаем записи параллельно
-        const entries = await Promise.all(targetGroups.map(async (grp) => {
-          const sKey = `hw:${grp.trim().toLowerCase()}:${week}`;
-          let wHw = {};
-          try {
-            wHw = (await env.STATS_KV.get(sKey, "json")) || {};
-          } catch (e) {}
-          return { grp, sKey, wHw };
-        }));
-
-        const primaryEntry = entries.find(e => e.grp.trim().toLowerCase() === group.trim().toLowerCase()) || entries[0];
-        const existingItem = primaryEntry?.wHw?.[lessonKey];
-
-        /* Авторство проверяем по всем группам пары, а не только по основной:
-           на совместной паре запись могла лежать у соседней группы, и тогда
-           проверка проходила «впустую», хотя задание было чужое. */
-        const authorEntries = entries
-          .map(e => ({ grp: e.grp, item: e.wHw[lessonKey] }))
-          .filter(e => e.item);
-        const ownedEntries = authorEntries.filter(e => e.item.author && e.item.author.id === caller.id);
-        const isAuthor = ownedEntries.length > 0;
-        /* Если хоть одна запись пары принадлежит другому человеку — менять
-           и удалять её нельзя, даже когда автором числится caller. */
-        const foreignEntry = authorEntries.some(e => !e.item.author || e.item.author.id !== caller.id);
-
-        /* Легаси-записи хранят авторство как случайный «web_xxxx» из localStorage
-           браузера. Такой же id из тела запроса принимаем только как слабое
-           подтверждение: он совпадает лишь у того же браузера, и подделать его
-           можно, но это даёт право менять только собственную старую запись. */
-        const legacyAuthorMatch = Boolean(
-          existingItem && existingItem.author && caller.platform !== "tg" &&
-          existingItem.author.id === caller.id
-        );
-        const canEditExisting = isAuthor || legacyAuthorMatch;
-
-        if (isDelete) {
-          if (existingItem && !canEditExisting && !isAdmin) {
-            return new Response(JSON.stringify({ error: "Удалить задание может только его автор" }), {
-              status: 403,
-              headers: { ...corsHeaders, "Content-Type": "application/json" }
-            });
-          }
-          if (foreignEntry && !isAdmin) {
-            return new Response(JSON.stringify({ error: "Это задание записал другой человек" }), {
-              status: 403,
-              headers: { ...corsHeaders, "Content-Type": "application/json" }
-            });
-          }
-
-          await Promise.all(entries.map(async ({ sKey, wHw }) => {
-            delete wHw[lessonKey];
-            try {
-              if (Object.keys(wHw).length === 0) {
-                await env.STATS_KV.delete(sKey);
-              } else {
-                await env.STATS_KV.put(sKey, JSON.stringify(wHw));
-              }
-            } catch (e) {}
-          }));
-
-          return new Response(JSON.stringify({ success: true, deleted: true }), {
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        const cleanText = (text || "").trim();
-        if (!cleanText || cleanText.length > 1000) {
-          return new Response(JSON.stringify({ error: "Текст задания некорректен (до 1000 симв.)" }), {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        if (existingItem && !canEditExisting && !isAdmin) {
-          return new Response(JSON.stringify({ error: "Изменить задание может только его автор" }), {
-            status: 403,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-        if (foreignEntry && !isAdmin) {
-          return new Response(JSON.stringify({ error: "Это задание записал другой человек" }), {
-            status: 403,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        const hwPayload = {
-          text: cleanText,
-          updated_at: new Date().toLocaleString("ru-RU", {
-            timeZone: "Europe/Moscow",
-            month: "numeric",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit"
-          }),
-          author: caller,
-          is_joint: targetGroups.length > 1,
-          joint_groups: targetGroups
-        };
-
-        // 2. Параллельная запись
-        await Promise.all(entries.map(async ({ sKey, wHw }) => {
-          wHw[lessonKey] = hwPayload;
-          try {
-            await env.STATS_KV.put(sKey, JSON.stringify(wHw));
-          } catch (e) {}
-        }));
-
-        return new Response(JSON.stringify({ success: true, data: hwPayload }), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      } catch (err) {
-        return new Response(JSON.stringify({ error: "Ошибка сервера: " + (err.message || String(err)) }), {
-          status: 500,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
+        const res = await homework(request, env, verifyTelegramWebAppData);
+        return new Response(res.body, { status: res.status, headers });
+      } catch {
+        return Response.json({ error: "Не удалось получить или сохранить ДЗ" }, { status: 503, headers });
       }
     }
 
@@ -2840,23 +2610,9 @@ export default {
        4. API АДМИН-ПАНЕЛИ: УПРАВЛЕНИЕ ВСЕМИ ДЗ И СТАТИСТИКОЙ
     ============================================================ */
     if (url.pathname === "/admin/hw-list" && request.method === "GET") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
-
-      if (!env.STATS_KV) {
-        return new Response(JSON.stringify({ items: [] }), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
 
       try {
-        const listRes = await env.STATS_KV.list({ prefix: "hw:" });
-        const keys = listRes.keys || [];
+        const keys = await homeworkKeys(env);
         const allItems = [];
 
         await Promise.all(keys.map(async (kObj) => {
@@ -2865,7 +2621,7 @@ export default {
           const week = parts.pop();
           const group = parts.slice(1).join(":").toUpperCase();
 
-          const weekData = await env.STATS_KV.get(storeKey, "json");
+          const weekData = await readHomework(env, storeKey);
           if (weekData && typeof weekData === "object") {
             for (const [lessonKey, hwVal] of Object.entries(weekData)) {
               if (hwVal && hwVal.text) {
@@ -2897,79 +2653,8 @@ export default {
     }
 
     if (url.pathname === "/admin/hw-action" && request.method === "POST") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
-
       try {
-        const { storeKey, lessonKey, text, isDelete, signAsAdmin } = await request.json();
-        if (!env.STATS_KV || !storeKey || !lessonKey) {
-          return new Response(JSON.stringify({ error: "Неверные параметры" }), {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        const weekHw = (await env.STATS_KV.get(storeKey, "json")) || {};
-
-        if (isDelete) {
-          delete weekHw[lessonKey];
-          if (Object.keys(weekHw).length === 0) {
-            await env.STATS_KV.delete(storeKey);
-          } else {
-            await env.STATS_KV.put(storeKey, JSON.stringify(weekHw));
-          }
-          return new Response(JSON.stringify({ ok: true, deleted: true }), {
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        const cleanText = (text || "").trim();
-        if (!cleanText) {
-          return new Response(JSON.stringify({ error: "Текст не может быть пустым" }), {
-            status: 400,
-            headers: { ...corsHeaders, "Content-Type": "application/json" }
-          });
-        }
-
-        const prevAuthor = weekHw[lessonKey]?.author || {
-          id: "admin_panel",
-          platform: "tg",
-          badge: `@${ADMIN_TG_USERNAME}`,
-          name: "Админ",
-          is_admin: true
-        };
-
-        const finalAuthor = signAsAdmin
-          ? {
-              id: `tg_${ADMIN_TG_ID}`,
-              platform: "tg",
-              badge: `@${ADMIN_TG_USERNAME}`,
-              name: "Админ",
-              is_admin: true
-            }
-          : prevAuthor;
-
-        weekHw[lessonKey] = {
-          text: cleanText,
-          updated_at: new Date().toLocaleString("ru-RU", {
-            timeZone: "Europe/Moscow",
-            month: "numeric",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit"
-          }),
-          author: finalAuthor
-        };
-
-        await env.STATS_KV.put(storeKey, JSON.stringify(weekHw));
-        return new Response(JSON.stringify({ ok: true, item: weekHw[lessonKey] }), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
+        return await panelHomework(request, env);
       } catch (e) {
         return new Response(JSON.stringify({ error: "Ошибка сохранения ДЗ" }), {
           status: 500,
@@ -2979,13 +2664,6 @@ export default {
     }
 
     if (url.pathname === "/admin/update-stat" && request.method === "POST") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
 
       try {
         const { periodKey, category, target, value } = await request.json();
@@ -3040,13 +2718,6 @@ export default {
        4b. АДМИН: РАССЫЛКА ПОДПИСЧИКАМ БОТА
     ============================================================ */
     if (url.pathname === "/admin/subs-count" && request.method === "GET") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ ok: false, error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
 
       const subs = await listSubscribers(env);
       return new Response(JSON.stringify({
@@ -3057,13 +2728,6 @@ export default {
     }
 
     if (url.pathname === "/admin/broadcast" && request.method === "POST") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ ok: false, error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
       if (!TG_TOKEN) {
         return new Response(JSON.stringify({ ok: false, error: "TG_TOKEN не задан в Worker" }), {
           status: 400,
@@ -3117,15 +2781,11 @@ export default {
        5. ПАНЕЛЬ АДМИНИСТРАТОРА (/admin)
     ============================================================ */
     if (url.pathname === "/admin") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response("Доступ запрещен. Неверный ключ безопасности.", { status: 403 });
-      }
 
       const fullStats = await getAggregatedStats(env);
       const maintenance = await getMaintenanceState(env);
-      return new Response(renderAdminHtml(fullStats, authKey, maintenance, env.MAINTENANCE_CHANNEL_ID || ""), {
-        headers: { "Content-Type": "text/html; charset=utf-8" }
+      return new Response(renderAdminHtml(fullStats, maintenance, env.MAINTENANCE_CHANNEL_ID || ""), {
+        headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8" }
       });
     }
 
@@ -3155,13 +2815,6 @@ export default {
 
     /* Включение и выключение техработ из дашборда. */
     if (url.pathname === "/admin/maintenance" && request.method === "POST") {
-      const authKey = request.headers.get("x-admin-key") || url.searchParams.get("key");
-      if (authKey !== ADMIN_SECRET_KEY) {
-        return new Response(JSON.stringify({ ok: false, error: "Доступ запрещен" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
-      }
 
       try {
         const { active, message, notify } = await request.json();
@@ -3207,6 +2860,12 @@ export default {
     try {
       const data = await request.json();
 
+      if (data.type === "confirmation" || data.type === "message_new") {
+        if (!env.VK_CALLBACK_SECRET || data.secret !== env.VK_CALLBACK_SECRET ||
+            !Number.isSafeInteger(data.group_id) || data.group_id <= 0 || String(data.group_id) !== env.VK_GROUP_ID) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+      }
       if (data.type === "confirmation") {
         return new Response(VK_CONFIRMATION_CODE, {
           status: 200,
@@ -3216,7 +2875,7 @@ export default {
 
       if (data.type === "message_new") {
         const userId = data.object?.message?.from_id;
-        if (userId && VK_GROUP_TOKEN) {
+        if (Number.isSafeInteger(userId) && userId > 0 && VK_GROUP_TOKEN) {
           const keyboard = JSON.stringify({
             inline: false,
             buttons: [
@@ -3229,11 +2888,8 @@ export default {
         return new Response("ok", { status: 200 });
       }
 
-      if (TG_WEBHOOK_SECRET) {
-        const incomingSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-        if (incomingSecret !== TG_WEBHOOK_SECRET) {
-          return new Response("Unauthorized", { status: 401 });
-        }
+      if (!TG_WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== TG_WEBHOOK_SECRET) {
+        return new Response("Unauthorized", { status: 401 });
       }
 
       if (TG_TOKEN && ["group", "supergroup"].includes(data.message?.chat?.type)) {
@@ -3247,40 +2903,20 @@ export default {
 
         await saveSubscriber(env, chatId, data.message.from, "message");
 
-        if (text.startsWith("/admin") || text.startsWith("/stats")) {
-          const parts = text.split(/\s+/);
-          if (parts.length > 1 && parts[1] === ADMIN_PASS) {
-            await sendStatsMessage(chatId, env, url, TG_TOKEN, ADMIN_SECRET_KEY);
-            return new Response("ok", { status: 200 });
-          }
-
-          await sendTgSimpleText(
-            chatId,
-            "🔒 *Вход в панель администратора*\n\nОтправьте команду вместе с паролем в одном сообщении:\n`/admin " + ADMIN_PASS + "`",
-            TG_TOKEN,
-            "Markdown"
-          );
-          return new Response("ok", { status: 200 });
+        const privileged = text.match(/^\/(admin|stats|broadcast|subs)(?:[:\s]|$)/)?.[1];
+        if (privileged && !adminSender(data.message, env)) return new Response("ok");
+        if (privileged === "admin" || privileged === "stats") {
+          await sendStatsMessage(chatId, env, url, TG_TOKEN, await loginCode(env));
+          return new Response("ok");
         }
 
-        /* Рассылка. Формат:
-             /broadcast <пароль> <текст>
-             /broadcast <пароль> <ссылка-на-фото> | <текст>
-           Ответ приходит отдельным сообщением со счётчиком доставки. */
-        if (text.startsWith("/broadcast")) {
-          const rest = text.slice("/broadcast".length).trim();
-          const spaceIdx = rest.indexOf(" ");
-          const pass = spaceIdx === -1 ? rest : rest.slice(0, spaceIdx);
-          const body = spaceIdx === -1 ? "" : rest.slice(spaceIdx + 1).trim();
-
-          if (pass !== ADMIN_PASS) {
-            await sendTgSimpleText(chatId, "🔒 Неверный пароль.", TG_TOKEN);
-            return new Response("ok", { status: 200 });
-          }
+        if (privileged === "broadcast") {
+          // Require a separator so an old password-based command cannot be forwarded to subscribers.
+          const body = text.startsWith("/broadcast:") ? text.slice("/broadcast:".length).trim() : "";
           if (!body) {
             await sendTgSimpleText(
               chatId,
-              "Формат:\n`/broadcast <пароль> <текст>`\n`/broadcast <пароль> <ссылка-на-фото> | <текст>`",
+              "Формат:\n`/broadcast: <текст>`\n`/broadcast: <ссылка-на-фото> | <текст>`",
               TG_TOKEN,
               "Markdown"
             );
@@ -3313,9 +2949,7 @@ export default {
           return new Response("ok", { status: 200 });
         }
 
-        if (text.startsWith("/subs")) {
-          const parts = text.split(/\s+/);
-          if (parts.length > 1 && parts[1] === ADMIN_PASS) {
+        if (privileged === "subs") {
             const subs = await listSubscribers(env);
             await sendTgSimpleText(
               chatId,
@@ -3324,9 +2958,6 @@ export default {
               "Markdown"
             );
             return new Response("ok", { status: 200 });
-          }
-          await sendTgSimpleText(chatId, "🔒 Неверный пароль.", TG_TOKEN);
-          return new Response("ok", { status: 200 });
         }
 
         const tgPayload = {

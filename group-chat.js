@@ -1,3 +1,4 @@
+import { readHomework } from "./security.js";
 import { snapshot } from "./lesson-editor.js";
 import { activeChanges, groupLessons } from "./schedule-tools.mjs";
 
@@ -130,12 +131,12 @@ async function schedule(read, group, date, { automatic = false, upcoming = false
   return [label + "📅 " + code(group) + " · " + day + ", " + iso.split("-").reverse().join("."), ...new Set(blocks)].join("\n\n");
 }
 
-async function homework(kv, read, group, date) {
+async function homework(env, read, group, date) {
   // Academic weeks end on Saturday in the catalog. Sunday belongs to the preceding week.
   if (!date.getUTCDay()) date.setUTCDate(date.getUTCDate() - 1);
   const week = weekAt(await read("data/index.json"), date);
   if (!week) return "На эту неделю в расписании нет учебных пар.";
-  const data = await kv.get("hw:" + group.trim().toLowerCase() + ":" + week[0], "json");
+  const data = await readHomework(env, "hw:" + group.trim().toLowerCase() + ":" + week[0]);
   const entries = [];
   for (const [key, value] of Object.entries(data || {})) {
     if (!value?.text) continue;
@@ -237,7 +238,7 @@ export async function handleGroup(message, env, maintenance = null) {
     if (!config) return reply(setup);
     if (cmd.name === "homework") {
       const next = /^(next|следующая)$/i.test(cmd.args);
-      return reply(await homework(kv, read, config.group, moscow(Date.now(), next ? 7 : 0)));
+      return reply(await homework(env, read, config.group, moscow(Date.now(), next ? 7 : 0)));
     }
     const upcoming = cmd.name === "tomorrow" || /^(tomorrow|завтра)$/i.test(cmd.args);
     let date = moscow(Date.now(), upcoming ? 1 : 0);

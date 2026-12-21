@@ -3,7 +3,7 @@
   Copyright (c) 2026 Окороков Роман Александрович. Все права защищены.
 */
 
-const CACHE_NAME = 'mgpu-schedule-v15';
+const CACHE_NAME = 'mgpu-schedule-v16';
 
 const ASSETS_TO_CACHE = [
   './',

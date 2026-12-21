@@ -65,7 +65,7 @@ export const scheduleScript = String.raw`
   async function api(query = '', body) {
     const res = await fetch('/admin/lessons' + query, {
       method: body ? 'POST' : 'GET', cache: 'no-store',
-      headers: {'x-admin-key': ADMIN_KEY, 'Content-Type': 'application/json'},
+      headers: {'Content-Type': 'application/json'},
       body: body && JSON.stringify(body)
     });
     const data = await res.json();

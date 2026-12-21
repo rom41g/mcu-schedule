@@ -5,9 +5,10 @@
   "workers_dev": true,
   "keep_vars": true,
   "durable_objects": {
-    "bindings": [{ "name": "LESSON_CHANGES", "class_name": "LessonChanges" }]
+    "bindings": [{ "name": "LESSON_CHANGES", "class_name": "LessonChanges" }, { "name": "PRIVATE_STATE", "class_name": "PrivateState" }]
   },
-  "migrations": [{ "tag": "lesson-changes-v1", "new_sqlite_classes": ["LessonChanges"] }],
+  "migrations": [{ "tag": "lesson-changes-v1", "new_sqlite_classes": ["LessonChanges"] },
+    { "tag": "private-state-v1", "new_sqlite_classes": ["PrivateState"] }],
   "triggers": {
     "crons": ["59 23 * * *", "*/15 * * * *"]
   },

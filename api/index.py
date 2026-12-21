@@ -1,4 +1,5 @@
 from http.server import BaseHTTPRequestHandler
+import hmac
 import json
 import os
 import urllib.request
@@ -11,6 +12,11 @@ WEB_APP_URL = os.getenv("WEB_APP_URL", "https://www.mcu-schedule.ru/")
 class handler(BaseHTTPRequestHandler):
 
   def do_POST(self):
+    secret = os.getenv("TG_WEBHOOK_SECRET")
+    incoming = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not secret or not hmac.compare_digest(incoming.encode(), secret.encode()):
+      self.send_error(401)
+      return
     if not BOT_TOKEN:
       self.send_response(500)
       self.send_header("Content-type", "text/plain; charset=utf-8")
