@@ -2372,7 +2372,8 @@ export default {
       try {
         if (url.pathname === "/admin/lessons") return await editorRequest(request, env, true);
         if (request.method !== "GET") return new Response(null, { status: 405 });
-        return Response.json(await snapshot(env), { headers: { ...corsHeaders, "Cache-Control": "no-store" } });
+        const { revision, changes } = await snapshot(env);
+        return Response.json({ revision, changes }, { headers: { ...corsHeaders, "Cache-Control": "no-store" } });
       } catch {
         return Response.json({ error: "Не удалось загрузить расписание. Повторите попытку." }, { status: 503, headers: corsHeaders });
       }
@@ -2612,7 +2613,7 @@ export default {
     if (url.pathname === "/admin/hw-list" && request.method === "GET") {
 
       try {
-        const keys = await homeworkKeys(env);
+        const [keys, state] = await Promise.all([homeworkKeys(env), snapshot(env)]);
         const allItems = [];
 
         await Promise.all(keys.map(async (kObj) => {
@@ -2621,7 +2622,7 @@ export default {
           const week = parts.pop();
           const group = parts.slice(1).join(":").toUpperCase();
 
-          const weekData = await readHomework(env, storeKey);
+          const weekData = await readHomework(env, storeKey, state);
           if (weekData && typeof weekData === "object") {
             for (const [lessonKey, hwVal] of Object.entries(weekData)) {
               if (hwVal && hwVal.text) {

@@ -19,13 +19,15 @@ export class LessonChanges {
       }
       if (mutation) {
         await storage.transaction(async txn => {
-          if (mutation.undo) await txn.delete("edit:" + mutation.undo);
-          else await txn.put("edit:" + mutation.change.id, mutation.change);
+          for (const order of mutation.orders || []) await txn.put(order.key, order);
+          for (const id of mutation.deletes || []) await txn.delete("edit:" + id);
+          for (const change of mutation.inserts || []) await txn.put("edit:" + change.id, change);
           await txn.put("revision", revision + 1);
         });
       }
       const records = await storage.list({ prefix: "edit:" });
-      return Response.json({ revision: revision + Number(Boolean(mutation)), changes: [...records.values()] });
+      const orders = await storage.list({ prefix: "order:" });
+      return Response.json({ revision: revision + Number(Boolean(mutation)), changes: [...records.values()], orders: [...orders.values()] });
     });
   }
 }
@@ -53,6 +55,44 @@ function invalid(error, status = 400) {
   return Response.json({ error }, { status });
 }
 
+// Represent a reordered day with ordinary additions/removals for all existing clients.
+// The permutation also keeps previously saved homework attached to its original slot.
+function swapSlots(input, base, saved, week, day) {
+  const { from, to, date, group } = input;
+  if (![from, to].every(n => Number.isInteger(n) && n >= 1 && n <= times.length) || from === to) return null;
+  const number = Number(week[0]);
+  const inSlots = l => (!input.instructor || l.teacher === input.instructor) && l.week === number && l.day === day && [from, to].includes(l.pair);
+  const original = base.filter(inSlots);
+  const affected = saved.changes.filter(c => c.group === group && c.date === date && inSlots(c.lesson));
+  const current = groupLessons(group, original, affected);
+  if (!current.length) return null;
+  const next = current.map(l => {
+    const pair = l.pair === from ? to : from;
+    return { ...l, pair, time: times[pair - 1] };
+  });
+  const key = "order:" + group + ":" + date;
+  const previous = saved.orders?.find(o => o.key === key);
+  const subjects = { ...previous?.subjects };
+  const signature = l => [l.subject,l.subgroup].filter(Boolean).map(s => s.trim().replace(/\s+/g,"_")).join("_");
+  for (const name of new Set(current.map(signature))) {
+    const pairs = Object.hasOwn(subjects, name) ? [...subjects[name]] : times.map((_, i) => i + 1);
+    [pairs[from-1], pairs[to-1]] = [pairs[to-1], pairs[from-1]];
+    Object.defineProperty(subjects, name, { value: pairs, enumerable: true, configurable: true });
+  }
+  const moved = l => (subjects[signature(l)]?.[l.pair-1] ?? l.pair) !== l.pair;
+  const inserts = [];
+  function record(action, lesson, moved) {
+    inserts.push({ id: crypto.randomUUID(), action, group, date, lesson, moved });
+  }
+  for (const l of original) {
+    if (!next.some(n => sameLesson(n, l))) record("remove", l, moved(l));
+  }
+  for (const l of next) {
+    if (!original.some(n => sameLesson(n, l))) record("add", l, moved(l));
+  }
+  return { order: { key, group, date, week: number, day, subjects }, hasSource: current.some(l => l.pair === from), deletes: affected.map(c => c.id), inserts };
+}
+
 export async function editorRequest(request, env, authenticated = false) {
   if (!authenticated) {
     return invalid("Доступ запрещён", 403);
@@ -62,7 +102,8 @@ export async function editorRequest(request, env, authenticated = false) {
   const input = request.method === "POST" ? await request.json().catch(() => null) : {};
   if (!input || typeof input !== "object") return invalid("Некорректный запрос");
   const group = request.method === "POST" ? input.group : url.searchParams.get("group");
-  if (!group && request.method === "GET") {
+  const instructor = request.method === "POST" ? input.instructor : url.searchParams.get("instructor");
+  if (!group && !instructor && request.method === "GET") {
     const [index, subjects] = await Promise.all([source(env, "index.json"), source(env, "subjects.json")]);
     return Response.json({
       groups: Object.keys(index.groups), teachers: Object.keys(index.teachers),
@@ -70,13 +111,38 @@ export async function editorRequest(request, env, authenticated = false) {
     });
   }
   const [index, saved] = await Promise.all([source(env, "index.json"), snapshot(env)]);
-  if (typeof group !== "string" || !Object.hasOwn(index.groups, group)) return invalid("Выберите группу из списка");
-  const base = await source(env, "groups/" + encodeURIComponent(index.groups[group]));
+  const names = new Set();
+  if (instructor) {
+    if (typeof instructor !== "string" || !Object.hasOwn(index.teachers, instructor)) return invalid("Выберите преподавателя из списка");
+    const timetable = await source(env, "teachers/" + encodeURIComponent(index.teachers[instructor]));
+    for (const item of timetable) for (const name of item.group.split(/,\s*/)) {
+      if (Object.hasOwn(index.groups, name)) names.add(name);
+    }
+    for (const c of activeChanges(index.weeks, saved.changes)) {
+      if (c.lesson.teacher === instructor && Object.hasOwn(index.groups, c.group)) names.add(c.group);
+    }
+  }
+  if (!instructor || group || (request.method === "POST" && input.action !== "move")) {
+    if (typeof group !== "string" || !Object.hasOwn(index.groups, group)) return invalid("Выберите группу из списка");
+    names.add(group);
+  }
+  const bases = new Map(await Promise.all([...names].map(async name => [
+    name, await source(env, "groups/" + encodeURIComponent(index.groups[name]))
+  ])));
+  const base = bases.get(group);
   const view = state => {
-    const changes = activeChanges(index.weeks, state.changes).filter(c => c.group === group);
-    return Response.json({
-      group, revision: state.revision, lessons: groupLessons(group, base, changes), changes
-    }, { headers: { "Cache-Control": "no-store" } });
+    const matches = l => !instructor || l.teacher === instructor;
+    const relevant = activeChanges(index.weeks, state.changes).filter(c => names.has(c.group));
+    const changes = relevant.filter(c => matches(c.lesson));
+    const occupied = [];
+    const lessons = [];
+    for (const [name, rows] of bases) {
+      for (const item of groupLessons(name, rows, relevant)) {
+        if (matches(item)) lessons.push({ ...item, group: name });
+        else occupied.push({ group: name, week:item.week, day:item.day, pair:item.pair });
+      }
+    }
+    return Response.json({ group, instructor, revision: state.revision, lessons, changes, occupied }, { headers: { "Cache-Control": "no-store" } });
   };
   if (request.method === "GET") return view(saved);
 
@@ -92,10 +158,17 @@ export async function editorRequest(request, env, authenticated = false) {
   const mutation = { revision };
   if (action === "undo") {
     const change = saved.changes.find(c => c.id === input.id && c.date === date && c.group === group);
-    if (!change) return invalid("Правка не найдена", 404);
-    mutation.undo = change.id;
+    if (!change || (instructor && change.lesson.teacher !== instructor)) return invalid("Правка не найдена", 404);
+    mutation.deletes = [change.id];
+  } else if (action === "move") {
+    const swaps = [...bases].map(([name, rows]) => swapSlots({ ...input, group:name },rows,saved,week,day)).filter(Boolean);
+    if (!swaps.some(s => s.hasSource)) return invalid("Выберите занятие и другой номер пары");
+    mutation.orders = swaps.map(s => s.order);
+    mutation.inserts = swaps.flatMap(s => s.inserts);
+    mutation.deletes = swaps.flatMap(s => s.deletes);
   } else {
     if (!lesson || !["add", "remove"].includes(action)) return invalid("Выберите пару");
+    if (instructor && lesson.teacher !== instructor) return invalid("Проверьте преподавателя");
     const number = Number(week[0]);
     let record;
     if (action === "remove") {
@@ -116,7 +189,7 @@ export async function editorRequest(request, env, authenticated = false) {
     if (saved.changes.some(c => c.date === date && c.group === group && sameLesson(c.lesson, record))) {
       return invalid("Эта правка уже сохранена");
     }
-    mutation.change = { id: crypto.randomUUID(), action, group, date, lesson: record };
+    mutation.inserts = [{ id: crypto.randomUUID(), action, group, date, lesson: record }];
   }
   const response = await store(env).fetch("https://internal/lessons", { method: "POST", body: JSON.stringify(mutation) });
   return response.ok ? view(await response.json()) : response;

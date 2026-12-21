@@ -124,12 +124,13 @@ export class PrivateState {
       }
     });
   }
-  async save({ keys, lessonKey, text, isDelete, caller, panel, signAsAdmin }) {
+  async save({ keys, lessonKey: requested, aliases = {}, text, isDelete, caller, panel, signAsAdmin }) {
     if (!isDelete && (typeof text !== "string" || !text.trim() || text.trim().length > 1000))
       return error(400, "Введите от 1 до 1000 символов");
     const updates = {};
     let result;
     for (const key of keys) {
+      const lessonKey = aliases[key] || requested;
       const rows = await this.read(key);
       const old = Object.hasOwn(rows, lessonKey) ? rows[lessonKey] : null;
       if (panel && !old) return error(404, "Задание не найдено");
@@ -154,10 +155,26 @@ export class PrivateState {
   }
 }
 
-export async function readHomework(env, key) {
+// Translate between current pair numbers and stable storage keys, including swaps.
+export function homeworkSlot(state, key, lessonKey, toStorage = false) {
+  const [, group, week] = key.split(":");
+  const [day, pair, ...rest] = lessonKey.split("_");
+  const range = catalog.weeks[week];
+  const order = state.orders?.find(o => o.group.toLowerCase() === group && String(o.week) === week &&
+    o.day === day && range && o.date >= range.start && o.date <= range.end);
+  if (!order) return lessonKey;
+  const pairs = order.subjects?.[rest.join("_")];
+  if (!Array.isArray(pairs)) return lessonKey;
+  const mapped = toStorage ? pairs[Number(pair)-1] : pairs.indexOf(Number(pair)) + 1;
+  return mapped ? [day, mapped, ...rest].join("_") : lessonKey;
+}
+
+export async function readHomework(env, key, state) {
   const res = await store(env, "read", { key });
   if (!res.ok) throw new Error("Homework unavailable");
-  return res.json();
+  const rows = await res.json();
+  const saved = state || await snapshot(env);
+  return Object.fromEntries(Object.entries(rows).map(([k, v]) => [homeworkSlot(saved, key, k), v]));
 }
 export async function homeworkKeys(env) {
   const res = await store(env, "keys");
@@ -175,7 +192,7 @@ export async function panelHomework(request, env) {
   const { storeKey, lessonKey, text, isDelete, signAsAdmin } = await request.json();
   if (typeof storeKey !== "string" || !/^hw:[^:]+:\d+$/.test(storeKey) || typeof lessonKey !== "string" ||
       Object.hasOwn(Object.prototype, lessonKey)) return error(400, "Неверные параметры");
-  return store(env, "save", { keys: [storeKey], lessonKey, text, isDelete: isDelete === true,
+  return store(env, "save", { keys: [storeKey], lessonKey: homeworkSlot(await snapshot(env), storeKey, lessonKey, true), text, isDelete: isDelete === true,
     panel: true, signAsAdmin: signAsAdmin === true,
     caller: { id: "tg_" + env.ADMIN_TG_ID, platform: "tg", badge: "Админ", is_admin: true } });
 }
@@ -213,6 +230,8 @@ export async function homework(request, env, verify) {
   const lesson = lessons.find(l => String(l.week) === week &&
     [l.day, l.pair, clean(l.subject), clean(l.subgroup)].filter(Boolean).join("_") === lessonKey);
   if (!lesson) return error(400, "Пара не найдена в расписании");
-  return store(env, "save", { keys: lesson.all_joint_groups.map(g => keyFor(g, week)), lessonKey, text,
+  const keys = lesson.all_joint_groups.map(g => keyFor(g, week));
+  const aliases = Object.fromEntries(keys.map(k => [k, homeworkSlot(saved, k, lessonKey, true)]));
+  return store(env, "save", { keys, aliases, lessonKey, text,
     isDelete: isDelete === true, caller });
 }
